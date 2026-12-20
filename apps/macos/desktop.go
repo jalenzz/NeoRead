@@ -31,6 +31,11 @@ type Desktop struct {
 	proxy          *proxyService
 	diagnostics    *diagnosticLogs
 	logs           string
+	plugins        string
+	chatFiles      *chatFileStore
+	endnoteCancel  context.CancelFunc
+	endnoteID      string
+	tabActive      bool
 	largePapers    map[string]string
 	pending        []openedFiles
 	pendingLinks   []neoReadLinkTarget
@@ -69,6 +74,8 @@ func (d *Desktop) configure(paths runtimePaths, citation *citationService) {
 	d.cli = paths.cli
 	d.packaged = paths.packaged
 	d.logs = paths.logs
+	d.plugins = paths.citePlugin
+	d.chatFiles = newChatFileStore(filepath.Join(paths.userData, "chat-file-paths.json"))
 	d.citation = citation
 }
 
@@ -625,6 +632,177 @@ func (d *Desktop) ExportDiagnostics() (bool, error) {
 	logs.record("diagnostics.export_finish", "")
 	mygo.Shell.ShowItemInFolder(path)
 	return true, nil
+}
+
+func (d *Desktop) SetDocumentTabActive(active bool) {
+	d.mu.Lock()
+	d.tabActive = active
+	d.mu.Unlock()
+}
+
+func (d *Desktop) FindEndNoteLibraries(id string) (endnoteSearchResult, error) {
+	if id == "" || len(id) > 100 {
+		return endnoteSearchResult{}, fmt.Errorf("Invalid search")
+	}
+	d.mu.Lock()
+	if d.endnoteCancel != nil {
+		d.endnoteCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	d.endnoteCancel = cancel
+	d.endnoteID = id
+	d.mu.Unlock()
+	home, _ := os.UserHomeDir()
+	roots := []string{
+		filepath.Join(home, "Documents"),
+		filepath.Join(home, "Desktop"),
+		filepath.Join(home, "Downloads"),
+		filepath.Join(home, "Developer"),
+	}
+	result := discoverEndNote(ctx, roots)
+	d.mu.Lock()
+	if d.endnoteID == id {
+		d.endnoteCancel = nil
+		d.endnoteID = ""
+	}
+	d.mu.Unlock()
+	return result, nil
+}
+
+func (d *Desktop) CancelEndNoteSearch(id string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.endnoteID == id && d.endnoteCancel != nil {
+		d.endnoteCancel()
+	}
+}
+
+func (d *Desktop) ChooseEndNoteLibrary(directory bool) (string, error) {
+	_, window, _ := d.current()
+	options := mygo.OpenDialogOptions{Parent: window, Title: "选择 EndNote 文献库"}
+	if directory {
+		options.Title = "选择 EndNote 文献库所在目录"
+		options.Directory = true
+	} else {
+		options.Filters = []mygo.FileFilter{{Name: "EndNote 文献库", Extensions: []string{"enl", "enlp"}}}
+	}
+	paths, err := mygo.Dialog.Open(options)
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+func (d *Desktop) ChooseChatWorkDirectory() (string, error) {
+	_, window, _ := d.current()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:            window,
+		Title:             "选择工作目录",
+		Directory:         true,
+		CreateDirectories: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+func (d *Desktop) ChooseZoteroDirectory() (string, error) {
+	_, window, _ := d.current()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:    window,
+		Title:     "选择 Zotero 目录",
+		Directory: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+func (d *Desktop) CitePlugins() []citePluginStatus {
+	d.mu.Lock()
+	plugins := d.plugins
+	d.mu.Unlock()
+	home, _ := os.UserHomeDir()
+	return readCitePluginStatus(home, plugins)
+}
+
+func (d *Desktop) AuthorizeWordPluginAccess() error {
+	return fmt.Errorf("请先重新检测 Word 插件状态。")
+}
+
+func (d *Desktop) InstallCitePlugin(kind string) ([]citePluginStatus, error) {
+	if kind != "word" && kind != "wps" {
+		return nil, fmt.Errorf("Invalid plugin")
+	}
+	if kind == "wps" {
+		return nil, fmt.Errorf("当前系统暂不支持 WPS 插件")
+	}
+	d.mu.Lock()
+	plugins := d.plugins
+	d.mu.Unlock()
+	home, _ := os.UserHomeDir()
+	if err := installWordCitePlugin(home, plugins); err != nil {
+		return nil, err
+	}
+	return readCitePluginStatus(home, plugins), nil
+}
+
+func (d *Desktop) UninstallCitePlugin(kind string) ([]citePluginStatus, error) {
+	if kind != "word" && kind != "wps" {
+		return nil, fmt.Errorf("Invalid plugin")
+	}
+	d.mu.Lock()
+	plugins := d.plugins
+	d.mu.Unlock()
+	home, _ := os.UserHomeDir()
+	if kind == "word" {
+		_ = uninstallWordCitePlugin(home)
+	}
+	return readCitePluginStatus(home, plugins), nil
+}
+
+func (d *Desktop) RememberChatFile(ids []string, path string) error {
+	d.mu.Lock()
+	store := d.chatFiles
+	d.mu.Unlock()
+	if store == nil {
+		return nil
+	}
+	return store.remember(ids, path)
+}
+
+func (d *Desktop) ChatFilesKnown(ids []string) []bool {
+	d.mu.Lock()
+	store := d.chatFiles
+	d.mu.Unlock()
+	if store == nil {
+		return make([]bool, len(ids))
+	}
+	return store.known(ids)
+}
+
+func (d *Desktop) OpenChatFile(id string) error {
+	d.mu.Lock()
+	store := d.chatFiles
+	d.mu.Unlock()
+	if store == nil {
+		return fmt.Errorf("这个附件没有记录本机文件位置，无法用系统软件打开。")
+	}
+	return store.open(id, mygo.Shell.OpenPath)
+}
+
+func (d *Desktop) OpenPaperAttachment(documentID, attachmentID string) (string, error) {
+	server, _, _ := d.current()
+	d.mu.Lock()
+	userData := d.userData
+	d.mu.Unlock()
+	return openPaperAttachment(server, filepath.Join(userData, "paper-attachments"), documentID, attachmentID, mygo.Shell.OpenPath)
+}
+
+func (d *Desktop) CheckForUpdates() error {
+	return fmt.Errorf("当前构建未配置更新通道")
 }
 
 func (d *Desktop) importOpened(paths []string) {

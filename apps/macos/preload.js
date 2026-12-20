@@ -6,6 +6,7 @@
     library: undefined,
     citation: undefined,
     link: undefined,
+    update: undefined,
   };
   const toBase64 = (bytes) => {
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -50,6 +51,32 @@
     saveProxySettings: (settings) => call("SaveProxySettings", settings),
     checkProxy: (settings) => call("CheckProxy", settings),
     restart: () => call("Restart"),
+    checkForUpdates: () => call("CheckForUpdates"),
+    onUpdateProgress: (callback) => {
+      listeners.update = callback;
+      return () => {
+        if (listeners.update === callback) listeners.update = undefined;
+      };
+    },
+    setDocumentTabActive: (active) => call("SetDocumentTabActive", active),
+    findEndNoteLibraries: (id) => call("FindEndNoteLibraries", id),
+    cancelEndNoteSearch: (id) => call("CancelEndNoteSearch", id),
+    chooseEndNoteLibrary: (directory = false) => call("ChooseEndNoteLibrary", directory),
+    chooseChatWorkDirectory: () => call("ChooseChatWorkDirectory"),
+    chooseZoteroDirectory: () => call("ChooseZoteroDirectory"),
+    citePlugins: () => call("CitePlugins"),
+    authorizeWordPluginAccess: () => call("AuthorizeWordPluginAccess"),
+    installCitePlugin: (kind) => call("InstallCitePlugin", kind),
+    uninstallCitePlugin: (kind) => call("UninstallCitePlugin", kind),
+    chatFileHasPath: (file) => !!(file && typeof file.path === "string" && file.path.startsWith("/")),
+    rememberChatFile: (ids, file) =>
+      file && typeof file.path === "string" && file.path.startsWith("/")
+        ? call("RememberChatFile", ids, file.path)
+        : Promise.resolve(),
+    chatFilesKnown: (ids) => call("ChatFilesKnown", ids),
+    openChatFile: (id) => call("OpenChatFile", id),
+    openPaperAttachment: (documentId, attachmentId) =>
+      call("OpenPaperAttachment", documentId, attachmentId),
     commandLine: () => call("CommandLine"),
     setCommandLine: (installed) => call("SetCommandLine", installed),
     onOpenLink: (callback) => {

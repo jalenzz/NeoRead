@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,12 @@ type markdownPrint struct {
 
 func newMarkdownPrint() *markdownPrint {
 	return &markdownPrint{windows: map[string]*mygo.Window{}}
+}
+
+func sanitizePrintHTML(html string) string {
+	html = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`).ReplaceAllString(html, "")
+	html = regexp.MustCompile(`(?is)<script\b[^>]*/>`).ReplaceAllString(html, "")
+	return regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`).ReplaceAllString(html, "")
 }
 
 func validExportName(name string) bool {
@@ -104,7 +111,7 @@ func (p *markdownPrint) render(id, html string) ([]byte, error) {
 	timer := time.AfterFunc(60*time.Second, func() { p.cancel(id) })
 	defer timer.Stop()
 
-	win.Page().LoadHTML(html, "")
+	win.Page().LoadHTML(sanitizePrintHTML(html), "")
 	select {
 	case <-ready:
 	case <-time.After(30 * time.Second):

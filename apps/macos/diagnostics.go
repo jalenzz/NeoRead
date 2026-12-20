@@ -116,7 +116,14 @@ func addZipBytes(zipWriter *zip.Writer, name string, data []byte) error {
 }
 
 func redactDiagnostic(text string) string {
-	text = regexp.MustCompile(`(?i)(bearer|basic)\s+\S+`).ReplaceAllString(text, "[AUTH]")
-	text = regexp.MustCompile(`(?i)(token|password|secret|authorization)\s*[:=]\s*\S+`).ReplaceAllString(text, "$1=[REDACTED]")
+	text = regexp.MustCompile(`(?i)["']?userMessage["']?\s*[:=]\s*[^\r\n]*`).ReplaceAllString(text, "[USER MESSAGE REMOVED]")
+	text = regexp.MustCompile(`(?im)^(?:panic:|http: panic serving)[^\n]*`).ReplaceAllString(text, "panic: [MESSAGE REMOVED]")
+	text = regexp.MustCompile(`(?i)(?:authorization|cookie|set-cookie)\s*[:=]\s*[^\r\n]*`).ReplaceAllString(text, "[AUTH HEADER]")
+	text = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[^\s"',;]+`).ReplaceAllString(text, "[AUTH]")
+	text = regexp.MustCompile(`(?i)(["']?(?:api[ _-]?key|key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization|cookie)["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)`).ReplaceAllString(text, "${1}[REDACTED]")
+	text = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]+`).ReplaceAllString(text, "[KEY]")
+	text = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`).ReplaceAllString(text, "[TOKEN]")
+	text = regexp.MustCompile(`(?i)(?:https?|file):\/\/[^\s"'<>]+`).ReplaceAllString(text, "[URL]")
+	text = regexp.MustCompile(`\/(?:Users|home|private|tmp|var|Volumes|Applications)\/[^\r\n"'<>]+`).ReplaceAllString(text, "[PATH]")
 	return strings.TrimSpace(text)
 }
