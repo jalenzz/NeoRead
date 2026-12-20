@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -27,5 +29,30 @@ func TestPreloadScriptInjectsTokenAndAPIBase(t *testing.T) {
 	}
 	if host["token"] != "session-token" || host["apiBase"] != "http://127.0.0.1:52363" {
 		t.Fatal(host)
+	}
+}
+
+func TestHostedPageOrigin(t *testing.T) {
+	t.Setenv("MYGO_DEV_URL", "")
+	if got := hostedPageOrigin(); got != "mygo://localhost" {
+		t.Fatalf("expected mygo://localhost, got %q", got)
+	}
+	t.Setenv("MYGO_DEV_URL", "http://127.0.0.1:5173/")
+	if got := hostedPageOrigin(); got != "http://127.0.0.1:5173" {
+		t.Fatalf("expected dev origin, got %q", got)
+	}
+}
+
+func TestAttachFrontendRequiresIndexHTML(t *testing.T) {
+	t.Setenv("MYGO_DEV_URL", "")
+	dir := t.TempDir()
+	if err := attachFrontend(dir); err == nil {
+		t.Fatal("expected error when index.html is missing")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := attachFrontend(dir); err != nil {
+		t.Fatal(err)
 	}
 }

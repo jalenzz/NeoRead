@@ -6,16 +6,19 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const app = join(root, "apps/macos/dist/darwin-arm64/NeoRead.app");
+const config = JSON.parse(await readFile(join(root, "apps/macos/mygo.json"), "utf8"));
+const appName = config.name || "NeoRead";
+const app = join(root, `apps/macos/dist/darwin-${process.arch}/${appName}.app`);
+const executable = join(app, "Contents/MacOS", appName);
 const resources = join(app, "Contents/Resources");
 const processor = join(resources, "processor");
-const serverInfo = join(homedir(), "Library/Application Support/NeoRead/library/server.json");
+const serverInfo = join(homedir(), `Library/Application Support/${appName}/library/server.json`);
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-assert(existsSync(join(app, "Contents/MacOS/NeoRead")), "缺少打包后的 NeoRead.app");
+assert(existsSync(executable), `缺少打包后的 ${appName}.app`);
 assert(existsSync(join(processor, "main.mjs")), "打包后的处理器入口缺失");
 assert(!existsSync(join(processor, "dist")), "打包后仍保留重复的 processor/dist");
 assert(existsSync(join(processor, "models")), "打包后缺少版面模型");
@@ -87,7 +90,7 @@ async function upload(base, token, filename, library) {
   return JSON.parse(text);
 }
 
-const child = spawn(join(app, "Contents/MacOS/NeoRead"), [], {
+const child = spawn(executable, [], {
   env: process.env,
   stdio: ["ignore", "pipe", "pipe"],
 });

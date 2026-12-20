@@ -53,14 +53,16 @@ func hostedPageOrigin() string {
 	return "mygo://localhost"
 }
 
-func attachFrontend(web string) {
+func attachFrontend(web string) error {
 	if os.Getenv("MYGO_DEV_URL") != "" {
-		return
+		return nil
 	}
-	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
-		return
+	index := filepath.Join(web, "index.html")
+	if _, err := os.Stat(index); err != nil {
+		return fmt.Errorf("缺少前端页面 %s: %w", index, err)
 	}
 	mygo.SetFrontend(os.DirFS(web))
+	return nil
 }
 
 func main() {
@@ -154,7 +156,9 @@ func (s *appState) start() error {
 	if err != nil {
 		return err
 	}
-	attachFrontend(paths.web)
+	if err := attachFrontend(paths.web); err != nil {
+		return err
+	}
 	proxy, err := openProxyService(userData)
 	if err != nil {
 		return err

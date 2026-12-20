@@ -89,11 +89,13 @@ child.stderr.on("data", (chunk) => {
 try {
   await waitFor("automation socket", () => existsSync(socket), 60000);
   await automation(["open", "--socket", socket]);
-  await waitFor("reader window", async () => {
+  const hosted = await waitFor("reader window", async () => {
     const page = await evaluate(
-      `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, text: document.body.innerText.slice(0, 80)})`,
+      `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, apiBase: window.neoreadHost?.apiBase || "", hasToken: !!window.neoreadHost?.token, text: document.body.innerText.slice(0, 80)})`,
     );
-    return page.desktop && page.href.startsWith("http://127.0.0.1:") ? page : null;
+    return page.desktop && page.href.startsWith("mygo://localhost/") && page.apiBase.startsWith("http://127.0.0.1:") && page.hasToken
+      ? page
+      : null;
   }, 60000);
 
   await evaluate(`
@@ -204,19 +206,48 @@ try {
     throw new Error("PDF 未渲染出页面和文本层: " + JSON.stringify(pdf));
   }
 
-  await evaluate(`
+  const epubImport = await evaluate(`
     (async () => {
-      const token = sessionStorage.getItem("neoread-session");
+      const base = window.neoreadHost?.apiBase || "";
+      const token = window.neoreadHost?.token || sessionStorage.getItem("neoread-session");
       const sample = await fetch("/samples/the-art-of-reading.epub");
       const blob = await sample.blob();
       const body = new FormData();
       body.append("file", blob, "the-art-of-reading.epub");
       body.append("library", "books");
-      const imported = await fetch("/api/documents", {method: "POST", headers: {Authorization: "Bearer " + token}, body});
+      const imported = await fetch(base + "/api/documents", {method: "POST", headers: {Authorization: "Bearer " + token}, body});
       if (!imported.ok) throw new Error("EPUB 导入失败 " + imported.status);
-      return true;
+      const doc = await imported.json();
+      const created = await fetch(base + "/api/documents/" + encodeURIComponent(doc.id) + "/annotations", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+          "X-NeoRead-Undo-Session": "shell-test-session",
+        },
+        body: JSON.stringify({
+          kind: "bookmark",
+          location: { type: "epub", href: "OEBPS/ch1.xhtml", progression: 0 },
+          quote: "shell test",
+        }),
+      });
+      const requestId = created.headers.get("X-NeoRead-Request-ID") || "";
+      if (!created.ok) throw new Error("跨源批注失败 " + created.status);
+      const annotation = await created.json();
+      const deleted = await fetch(base + "/api/documents/" + encodeURIComponent(doc.id) + "/annotations/" + encodeURIComponent(annotation.id), {
+        method: "DELETE",
+        headers: {
+          Authorization: "Bearer " + token,
+          "X-NeoRead-Undo-Session": "shell-test-session",
+        },
+      });
+      if (!deleted.ok) throw new Error("跨源删除批注失败 " + deleted.status);
+      return JSON.stringify({ id: doc.id, requestId });
     })()
   `);
+  if (!epubImport.id || !epubImport.requestId) {
+    throw new Error("跨源批注或 X-NeoRead-Request-ID 暴露失败: " + JSON.stringify(epubImport));
+  }
 
   const epub = await waitFor("EPUB blocks", async () => {
     return evaluate(`
@@ -256,7 +287,7 @@ try {
     throw new Error("Markdown PDF 导出失败");
   }
 
-  console.log(JSON.stringify({ library, desktop, pdf, epub, printed }, null, 2));
+  console.log(JSON.stringify({ hosted, library, desktop, pdf, epubImport, epub, printed }, null, 2));
 } catch (error) {
   console.error(output.slice(-4000));
   throw error;
