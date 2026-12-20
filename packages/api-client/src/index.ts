@@ -77,6 +77,7 @@ export type SkillDraft = components["schemas"]["SkillDraft"];
 export function configureAPI(token: string, base = "") {
   sessionToken = token;
   setAPIBase(base);
+  client = createAPIClient(apiBaseURL());
 }
 /** PDF.js reuses these credentials for both the initial request and byte ranges. */
 export function paperAttachmentSource(
@@ -112,47 +113,47 @@ export function blockImageURL(
     `assets/${encodeURIComponent(blockId)}.png${revision ? `?v=${encodeURIComponent(revision)}` : ""}`,
   );
 }
-export const client = createClient<paths>({
-  fetch: (request) => {
-    const base = apiBaseURL();
-    if (!base) return fetch(request);
-    const current = new URL(request.url);
-    return fetch(base + current.pathname + current.search, request);
-  },
-});
 const requestStarted = new WeakMap<Request, number>();
-client.use({
-  onRequest({ request }) {
-    request.headers.set("Authorization", `Bearer ${sessionToken}`);
-    requestStarted.set(request, performance.now());
-    return request;
-  },
-  onResponse({ request, response }) {
-    const started = requestStarted.get(request);
-    reportRequestFinish({
-      level: response.ok ? "info" : "error",
-      event: "api.finish",
-      route: diagnosticRoute(new URL(request.url).pathname),
-      method: request.method,
-      status: response.status,
-      requestId: response.headers.get("X-NeoRead-Request-ID") || undefined,
-      durationMs:
-        started === undefined
-          ? undefined
-          : Math.round(performance.now() - started),
-    });
-    return response;
-  },
-  onError({ request, error }) {
-    reportDiagnostic({
-      level: "error",
-      event: "api.failed",
-      route: diagnosticRoute(new URL(request.url).pathname),
-      method: request.method,
-    });
-    return;
-  },
-});
+function createAPIClient(base: string) {
+  const next = createClient<paths>({
+    ...(base ? { baseUrl: base } : {}),
+    fetch: (request) => fetch(request),
+  });
+  next.use({
+    onRequest({ request }) {
+      request.headers.set("Authorization", `Bearer ${sessionToken}`);
+      requestStarted.set(request, performance.now());
+      return request;
+    },
+    onResponse({ request, response }) {
+      const started = requestStarted.get(request);
+      reportRequestFinish({
+        level: response.ok ? "info" : "error",
+        event: "api.finish",
+        route: diagnosticRoute(new URL(request.url).pathname),
+        method: request.method,
+        status: response.status,
+        requestId: response.headers.get("X-NeoRead-Request-ID") || undefined,
+        durationMs:
+          started === undefined
+            ? undefined
+            : Math.round(performance.now() - started),
+      });
+      return response;
+    },
+    onError({ request, error }) {
+      reportDiagnostic({
+        level: "error",
+        event: "api.failed",
+        route: diagnosticRoute(new URL(request.url).pathname),
+        method: request.method,
+      });
+      return;
+    },
+  });
+  return next;
+}
+export let client = createAPIClient("");
 /** A failed request; `code` and `pages` identify a long paper to confirm. */
 export class RequestError extends Error {
   constructor(
@@ -304,7 +305,11 @@ function chatSessionPath(documentId: string, sessionId: string): string {
   return `${chatSessionsPath(documentId)}/${encodeURIComponent(sessionId)}`;
 }
 
-function chatRunPath(documentId: string, sessionId: string, runId: string): string {
+function chatRunPath(
+  documentId: string,
+  sessionId: string,
+  runId: string,
+): string {
   return `${chatSessionPath(documentId, sessionId)}/runs/${encodeURIComponent(runId)}`;
 }
 
@@ -1031,7 +1036,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sessionId, messageId }),
     }),
-  updateWorkbenchArtifact: (id: string, changes: { content: string; revision: string }) =>
+  updateWorkbenchArtifact: (
+    id: string,
+    changes: { content: string; revision: string },
+  ) =>
     request<WorkbenchArtifactDetail>(artifactPath(id), {
       method: "PATCH",
       body: JSON.stringify(changes),
@@ -1045,14 +1053,21 @@ export const api = {
     });
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => undefined);
-      const message = body && typeof body === "object" && "error" in body &&
-        typeof body.error === "string" ? body.error : `无法读取产出 (${response.status})`;
+      const message =
+        body &&
+        typeof body === "object" &&
+        "error" in body &&
+        typeof body.error === "string"
+          ? body.error
+          : `无法读取产出 (${response.status})`;
       throw new RequestError(message, undefined, undefined, response.status);
     }
     return response.blob();
   },
   copyWorkbenchArtifact: (id: string) =>
-    request<WorkbenchArtifactDetail>(`${artifactPath(id)}/copy`, { method: "POST" }),
+    request<WorkbenchArtifactDetail>(`${artifactPath(id)}/copy`, {
+      method: "POST",
+    }),
   workbenchAutomations: (signal?: AbortSignal) =>
     request<WorkbenchAutomation[]>(workbenchAutomationsPath, { signal }),
   createWorkbenchAutomation: (input: WorkbenchAutomationInput) =>
@@ -1060,7 +1075,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  updateWorkbenchAutomation: (id: string, patch: Partial<WorkbenchAutomationInput> & { enabled?: boolean }) =>
+  updateWorkbenchAutomation: (
+    id: string,
+    patch: Partial<WorkbenchAutomationInput> & { enabled?: boolean },
+  ) =>
     request<WorkbenchAutomation>(automationPath(id), {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -1068,17 +1086,27 @@ export const api = {
   deleteWorkbenchAutomation: (id: string): Promise<void> =>
     request<undefined>(automationPath(id), { method: "DELETE" }),
   runWorkbenchAutomation: (id: string) =>
-    request<WorkbenchAutomationRun>(`${automationPath(id)}/run`, { method: "POST" }),
+    request<WorkbenchAutomationRun>(`${automationPath(id)}/run`, {
+      method: "POST",
+    }),
   workbenchAutomationRuns: (id: string, signal?: AbortSignal) =>
     request<WorkbenchAutomationRun[]>(`${automationPath(id)}/runs`, { signal }),
-  workbenchAutomationRunsForSession: (sessionId: string, signal?: AbortSignal) =>
+  workbenchAutomationRunsForSession: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) =>
     request<WorkbenchAutomationRun[]>(
       `${workbenchAutomationsPath}/runs?${new URLSearchParams({ sessionId })}`,
       { signal },
     ),
   chatSessions: (id: string, signal?: AbortSignal) =>
     request<DocumentChatSession[]>(chatSessionsPath(id), { signal }),
-  createChatSession: (id: string, provider: string, title?: string, workspaceId?: string) =>
+  createChatSession: (
+    id: string,
+    provider: string,
+    title?: string,
+    workspaceId?: string,
+  ) =>
     request<DocumentChatSession>(chatSessionsPath(id), {
       method: "POST",
       body: JSON.stringify({ provider, title, workspaceId }),
@@ -1089,19 +1117,23 @@ export const api = {
     patch: components["schemas"]["UpdateGlobalChatSession"] &
       components["schemas"]["UpdateDocumentChatSession"],
   ) =>
-    request<DocumentChatSession>(
-      chatSessionPath(id, sessionId),
-      { method: "PATCH", body: JSON.stringify(patch) },
-    ),
+    request<DocumentChatSession>(chatSessionPath(id, sessionId), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
   /** An empty documentId deletes a workbench session. */
   deleteChatSession: (documentId: string, sessionId: string) =>
     request<{ ok: boolean }>(chatSessionPath(documentId, sessionId), {
       method: "DELETE",
     }),
   forkChatSession: (sessionId: string) =>
-    request<DocumentChatSession>(`${chatSessionPath("", sessionId)}/fork`, { method: "POST" }),
+    request<DocumentChatSession>(`${chatSessionPath("", sessionId)}/fork`, {
+      method: "POST",
+    }),
   sessionMessages: (id: string, sessionId: string, signal?: AbortSignal) =>
-    request<Message[]>(`${chatSessionPath(id, sessionId)}/messages`, { signal }),
+    request<Message[]>(`${chatSessionPath(id, sessionId)}/messages`, {
+      signal,
+    }),
   applyWorkbenchFolderPlan: (sessionId: string, messageId: string) =>
     request<WorkbenchFolderPlan>(
       `${chatSessionPath("", sessionId)}/messages/${encodeURIComponent(messageId)}/folder-plan/apply`,
@@ -1143,20 +1175,17 @@ export const api = {
     runId: string,
     signal?: AbortSignal,
   ) =>
-    request<ChatRun>(
-      `${chatRunPath(id, sessionId, runId)}/continue`,
-      {
-        method: "POST",
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-          : AbortSignal.timeout(30_000),
-      },
-    ),
+    request<ChatRun>(`${chatRunPath(id, sessionId, runId)}/continue`, {
+      method: "POST",
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000),
+    }),
   cancelChatRun: (id: string, sessionId: string, runId: string) =>
-    request<{ ok: boolean }>(
-      `${chatRunPath(id, sessionId, runId)}/cancel`,
-      { method: "POST", signal: AbortSignal.timeout(30_000) },
-    ),
+    request<{ ok: boolean }>(`${chatRunPath(id, sessionId, runId)}/cancel`, {
+      method: "POST",
+      signal: AbortSignal.timeout(30_000),
+    }),
   steerChatRun: (
     id: string,
     sessionId: string,
@@ -1388,10 +1417,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   settings: () => request<Partial<ReaderTheme>>("/api/settings"),
-  saveSettings: (
-    theme: ReaderTheme,
-    options: { signal?: AbortSignal } = {},
-  ) =>
+  saveSettings: (theme: ReaderTheme, options: { signal?: AbortSignal } = {}) =>
     request<ReaderTheme>("/api/settings", {
       method: "PUT",
       body: JSON.stringify(theme),

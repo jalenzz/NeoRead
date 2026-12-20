@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { configureAPI, publicationURL } from "./index";
+import { api, configureAPI, publicationURL } from "./index";
 
 afterEach(() => {
   configureAPI("");
@@ -18,4 +18,15 @@ it("prefixes publication URLs with the configured loopback host", () => {
   expect(publicationURL("doc", "original.pdf")).toBe(
     "http://127.0.0.1:17840/pub/pub-token/doc/original.pdf",
   );
+});
+
+it("sends document list requests to the loopback host with the injected token", async () => {
+  const fetch = vi.fn(async (_request: Request) => Response.json([]));
+  vi.stubGlobal("fetch", fetch);
+  configureAPI("hosted-token", "http://127.0.0.1:17840");
+  await api.documents();
+  expect(fetch).toHaveBeenCalledOnce();
+  const request = fetch.mock.calls[0]![0];
+  expect(request.url).toBe("http://127.0.0.1:17840/api/documents");
+  expect(request.headers.get("Authorization")).toBe("Bearer hosted-token");
 });
