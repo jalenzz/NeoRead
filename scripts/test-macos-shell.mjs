@@ -115,6 +115,33 @@ try {
   const library = await evaluate(`window.neoreadDesktop.libraryLocation()`);
   if (!library) throw new Error("书库位置为空");
 
+  const desktop = await evaluate(`
+    (async () => {
+      const proxy = await window.neoreadDesktop.proxySettings();
+      const command = await window.neoreadDesktop.commandLine();
+      const links = await window.mygo.call("Desktop.TakeLinks");
+      window.neoreadDesktop.recordDiagnostic({event: "desktop.shell_test", detail: "live"});
+      return JSON.stringify({
+        proxyMode: proxy && proxy.settings && proxy.settings.mode,
+        commandSupported: !!(command && command.supported),
+        links: Array.isArray(links) ? links.length : -1,
+        keys: [
+          "proxySettings",
+          "saveProxySettings",
+          "checkProxy",
+          "commandLine",
+          "setCommandLine",
+          "exportDiagnostics",
+          "onOpenLink",
+          "restart",
+        ].every((key) => typeof window.neoreadDesktop[key] === "function"),
+      });
+    })()
+  `);
+  if (!desktop.keys || !desktop.proxyMode || desktop.commandSupported || desktop.links < 0) {
+    throw new Error("桌面能力未接到页面: " + JSON.stringify(desktop));
+  }
+
   const pdf = await waitFor("PDF canvas", async () => {
     return evaluate(`
       (async () => {
@@ -196,7 +223,7 @@ try {
     throw new Error("Markdown PDF 导出失败");
   }
 
-  console.log(JSON.stringify({ library, pdf, epub, printed }, null, 2));
+  console.log(JSON.stringify({ library, desktop, pdf, epub, printed }, null, 2));
 } catch (error) {
   console.error(output.slice(-4000));
   throw error;
