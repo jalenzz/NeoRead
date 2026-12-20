@@ -206,6 +206,132 @@ try {
     throw new Error("PDF 未渲染出页面和文本层: " + JSON.stringify(pdf));
   }
 
+  const crossOrigin = await evaluate(`
+    (async () => {
+      const base = window.neoreadHost?.apiBase || "";
+      const token = window.neoreadHost?.token || sessionStorage.getItem("neoread-session");
+      const docsRes = await fetch(base + "/api/documents", {
+        headers: { Authorization: "Bearer " + token },
+      });
+      if (!docsRes.ok) throw new Error("读取文档列表失败 " + docsRes.status);
+      const docs = await docsRes.json();
+      const paper = docs.find((item) => item.type === "pdf");
+      if (!paper) throw new Error("未找到用于跨源测试的 PDF 论文");
+
+      // 1) Cross-origin XMLHttpRequest attachment upload, download, and cleanup.
+      const payloadText = "neoread-xhr-shell-test-" + Date.now();
+      const uploadFile = new File([payloadText], "shell-test-attachment.txt", { type: "text/plain" });
+      const uploaded = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", base + "/api/documents/" + encodeURIComponent(paper.id) + "/attachments");
+        xhr.setRequestHeader("Authorization", "Bearer " + token);
+        xhr.onload = () => {
+          if (xhr.status < 200 || xhr.status >= 300) {
+            reject(new Error("XHR 附件上传失败 " + xhr.status + " " + xhr.responseText));
+            return;
+          }
+          try {
+            resolve(JSON.parse(xhr.responseText));
+          } catch {
+            reject(new Error("XHR 附件响应解析失败"));
+          }
+        };
+        xhr.onerror = () => reject(new Error("XHR 附件上传连接中断"));
+        const form = new FormData();
+        form.append("file", uploadFile);
+        xhr.send(form);
+      });
+      if (!uploaded?.id) throw new Error("XHR 附件上传未返回 id");
+      const attachmentPath =
+        base +
+        "/api/documents/" +
+        encodeURIComponent(paper.id) +
+        "/attachments/" +
+        encodeURIComponent(uploaded.id);
+      let downloadedText = "";
+      try {
+        const fileRes = await fetch(attachmentPath + "/file", {
+          headers: { Authorization: "Bearer " + token },
+        });
+        if (!fileRes.ok) throw new Error("读取跨源附件失败 " + fileRes.status);
+        downloadedText = await fileRes.text();
+      } finally {
+        const removed = await fetch(attachmentPath, {
+          method: "DELETE",
+          headers: { Authorization: "Bearer " + token },
+        });
+        if (!removed.ok) throw new Error("清理跨源附件失败 " + removed.status);
+      }
+
+      // 2) Cross-origin /pub/ image decode under the hosted page's CSP.
+      const coverUrl =
+        base +
+        "/pub/" +
+        encodeURIComponent(token) +
+        "/" +
+        encodeURIComponent(paper.id) +
+        "/neoread-cover";
+      const existingCover = await fetch(coverUrl);
+      if (!existingCover.ok) {
+        const canvas = document.querySelector("canvas");
+        if (!canvas) throw new Error("缺少已渲染的 PDF canvas 用于生成封面");
+        const jpeg = await new Promise((resolve, reject) =>
+          canvas.toBlob(
+            (blob) => (blob ? resolve(blob) : reject(new Error("生成封面 JPEG 失败"))),
+            "image/jpeg",
+            0.8,
+          ),
+        );
+        const saved = await fetch(base + "/api/documents/" + encodeURIComponent(paper.id) + "/cover", {
+          method: "PUT",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "image/jpeg",
+          },
+          body: jpeg,
+        });
+        if (!saved.ok) throw new Error("上传 PDF 封面失败 " + saved.status);
+      }
+      const coverSrc = coverUrl + "?v=" + Date.now();
+      const image = await new Promise((resolve, reject) => {
+        const img = document.createElement("img");
+        img.style.cssText = "position:fixed;left:-9999px;top:0;";
+        const cleanup = () => img.remove();
+        img.onload = () => {
+          const result = {
+            src: img.src,
+            complete: img.complete,
+            naturalWidth: img.naturalWidth,
+            naturalHeight: img.naturalHeight,
+          };
+          cleanup();
+          resolve(result);
+        };
+        img.onerror = () => {
+          cleanup();
+          reject(new Error("跨源 /pub/ 封面图片加载失败: " + coverSrc));
+        };
+        document.body.appendChild(img);
+        img.src = coverSrc;
+      });
+
+      return JSON.stringify({
+        xhrUpload: { id: uploaded.id, matched: downloadedText === payloadText },
+        pubImage: image,
+      });
+    })()
+  `);
+  if (
+    !crossOrigin.xhrUpload?.id ||
+    !crossOrigin.xhrUpload?.matched ||
+    !crossOrigin.pubImage?.complete ||
+    !(crossOrigin.pubImage?.naturalWidth > 0) ||
+    !(crossOrigin.pubImage?.naturalHeight > 0) ||
+    !crossOrigin.pubImage?.src?.startsWith("http://127.0.0.1:")
+  ) {
+    throw new Error("跨源 XHR 附件上传或 /pub/ 图片加载失败: " + JSON.stringify(crossOrigin));
+  }
+
   const epubImport = await evaluate(`
     (async () => {
       const base = window.neoreadHost?.apiBase || "";
@@ -287,7 +413,7 @@ try {
     throw new Error("Markdown PDF 导出失败");
   }
 
-  console.log(JSON.stringify({ hosted, library, desktop, pdf, epubImport, epub, printed }, null, 2));
+  console.log(JSON.stringify({ hosted, library, desktop, pdf, crossOrigin, epubImport, epub, printed }, null, 2));
 } catch (error) {
   console.error(output.slice(-4000));
   throw error;
