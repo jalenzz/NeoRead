@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -124,5 +125,39 @@ func TestChatFilesConcurrentRememberAndKnown(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestChatFilesEvictOldestBeyondLimit(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "note.pdf")
+	if err := os.WriteFile(file, []byte("%PDF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newChatFileStore(filepath.Join(dir, "paths.json"))
+	store.limit = 3
+	for i := 0; i < 20; i++ {
+		if err := store.remember([]string{fmt.Sprintf("local-%02x", i)}, file); err != nil {
+			t.Fatal(err)
+		}
+		// Re-remembering an old id moves it to the newest position.
+		if i == 10 {
+			if err := store.remember([]string{"local-00"}, file); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got := store.known([]string{"local-11", "local-12", "local-13", "local-10", "local-00"})
+	want := []bool{true, true, true, false, false}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+	if err := store.remember([]string{"local-aa", "local-aa"}, file); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.known([]string{"local-12", "local-13", "local-aa"}); !got[0] || !got[1] || !got[2] {
+		t.Fatalf("duplicate ids must take one slot: %v", got)
 	}
 }
