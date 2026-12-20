@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { cp, mkdir, rm, copyFile, chmod, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { trimMacosStage } from "./trim-macos-stage.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const macos = join(root, "apps/macos");
@@ -63,6 +64,7 @@ for (const name of ["neoread-server", "neoread"]) {
   await chmod(join(staging, "bin", name), 0o755);
 }
 await bundleNode(await realpath(process.execPath), join(staging, "bin"));
+await trimMacosStage(staging);
 
 function dylibs(file) {
   const listed = spawnSync("otool", ["-L", file], { encoding: "utf8" });
