@@ -14,6 +14,7 @@
   /* Transparent so the shell colour and its dark-theme grain run through. */
   background: transparent;
   -webkit-app-region: drag;
+  --app-region: drag;
 }
 .document-tabs-scroll {
   --document-tab-gap: 2px;
@@ -34,6 +35,7 @@
   scrollbar-width: none;
   /* Empty strip space remains a native titlebar hit target. */
   -webkit-app-region: drag;
+  --app-region: drag;
 }
 .document-tabs-scroll::-webkit-scrollbar {
   display: none;
@@ -55,6 +57,7 @@
    minimum width the strip scrolls instead. */
 .document-tab {
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
   container: document-tab / inline-size;
   position: relative;
   display: flex;
@@ -170,6 +173,7 @@
 /* The active reader's controls sit at the tab bar's trailing edge. */
 .document-tabbar-actions {
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
   flex: none;
   height: 32px;
 }
@@ -194,6 +198,7 @@
   display: flex;
   flex: none;
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 .document-tabbar-nav:empty {
   display: none;
@@ -288,6 +293,7 @@
 }
 .document-tabbar button {
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 .reader-tab-panel {
   flex: 1;
@@ -321,7 +327,7 @@
   top: 0;
 }
 .app[data-platform="darwin"][data-has-tabs] .document-tabbar {
-  padding-left: 104px;
+  padding-left: calc(var(--mygo-titlebar-inset-left, 74px) + 30px);
 }
 .app[data-platform="darwin"][data-has-tabs]
   :is(.window-top-drag, .window-drag-handle) {
@@ -350,6 +356,7 @@
   align-items: center;
   border-radius: 8px;
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 .document-workbench-tab .document-library-tab[data-active] {
   box-shadow:

@@ -23,7 +23,14 @@ type Result struct {
 // reading a response body. Any origin HTTP response proves network reachability,
 // including 401/403/405; it does not prove login or model availability.
 func Run(ctx context.Context) Result {
+	return RunWithProxy(ctx, http.DefaultTransport.(*http.Transport).Proxy)
+}
+
+// RunWithProxy is Run through the given proxy selection, to check settings
+// before they are applied.
+func RunWithProxy(ctx context.Context, proxy func(*http.Request) (*url.URL, error)) Result {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = proxy
 	defer transport.CloseIdleConnections()
 	return probe(ctx, "https://chatgpt.com/robots.txt", transport)
 }

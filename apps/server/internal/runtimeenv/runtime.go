@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -96,6 +97,43 @@ func (r *Runtime) Apply(stage string, values map[string]*string) error {
 	return nil
 }
 
+// Refresh replaces the network variables applied at startup, as when the
+// system proxy changes; helpers started afterwards inherit the new values.
+// It reports whether anything changed and validates as Apply does.
+func (r *Runtime) Refresh(values map[string]*string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.enabled || !r.networkSet {
+		return false, errors.New("runtime not configured")
+	}
+	for key, value := range values {
+		if !networkKeys[key] {
+			return false, errors.New("invalid runtime key")
+		}
+		if value != nil && strings.ContainsRune(*value, 0) {
+			return false, errors.New("invalid runtime value")
+		}
+	}
+	changed := false
+	for key, value := range networkEnvironment(values, runtime.GOOS == "windows") {
+		current, set := os.LookupEnv(key)
+		if value == nil {
+			if set {
+				changed = true
+				_ = os.Unsetenv(key)
+			}
+			continue
+		}
+		if !set || current != *value {
+			changed = true
+			if err := os.Setenv(key, *value); err != nil {
+				return changed, err
+			}
+		}
+	}
+	return changed, nil
+}
+
 // Windows environment names are case-insensitive. Collapse aliases before
 // writing so a nil lowercase value cannot erase its uppercase counterpart.
 func networkEnvironment(values map[string]*string, windows bool) map[string]*string {
@@ -116,6 +154,19 @@ func networkEnvironment(values map[string]*string, windows bool) map[string]*str
 	return out
 }
 
+var systemProxy atomic.Pointer[func(*url.URL) *url.URL]
+
+// SetSystemProxy makes Proxy ask resolver, the operating system's proxy
+// settings for a URL (including PAC scripts), instead of the environment.
+// nil returns to the environment.
+func SetSystemProxy(resolver func(*url.URL) *url.URL) {
+	if resolver == nil {
+		systemProxy.Store(nil)
+		return
+	}
+	systemProxy.Store(&resolver)
+}
+
 func Proxy(request *http.Request) (*url.URL, error) {
 	host := request.URL.Hostname()
 	if host == "localhost" || net.ParseIP(host).IsLoopback() {
@@ -123,6 +174,9 @@ func Proxy(request *http.Request) (*url.URL, error) {
 	}
 	if err := Default.wait(request.Context(), Default.network); err != nil {
 		return nil, err
+	}
+	if resolver := systemProxy.Load(); resolver != nil {
+		return (*resolver)(request.URL), nil
 	}
 	// Avoid net/http's process-wide environment cache before desktop discovery.
 	return httpproxy.FromEnvironment().ProxyFunc()(request.URL)

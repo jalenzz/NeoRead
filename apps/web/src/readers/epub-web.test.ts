@@ -8,13 +8,12 @@ import type {
   EPUBReadingBlock,
 } from "@neoread/core";
 import { defaultTheme } from "@neoread/core";
-import { api, apiURL } from "@neoread/api";
+import { api } from "@neoread/api";
 import { EPUBReaderAdapter } from "./epub-web";
 import { resolveEPUBLocation } from "./epub-web-location";
 
 vi.mock("@neoread/api", () => ({
   api: { epubChapters: vi.fn(), epubChapter: vi.fn(), search: vi.fn() },
-  apiURL: vi.fn((path: string) => path),
 }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 vi.mock("../reading-links", () => ({ openExternalLink: vi.fn() }));
@@ -1135,29 +1134,4 @@ it("excludes reflow translations from cross-paragraph source quotes", async () =
       quote: "Same words. 😀\n\nSame words",
     },
   });
-});
-
-it("resolves EPUB chapter /pub/ image URLs against the configured API base", async () => {
-  vi.mocked(apiURL).mockImplementation(
-    (path: string) => `http://127.0.0.1:43210${path}`,
-  );
-  vi.mocked(api.epubChapter).mockImplementation(async (_id, href) => {
-    const ch = chapters.find((item) => item.href === href)!;
-    return {
-      href: ch.href,
-      title: ch.title,
-      index: ch.index,
-      blocks: ch.blocks,
-      html: `<p data-epub-block="a"><img src="/pub/secret/doc-1/images/fig.png" alt="Figure" /></p>`,
-    };
-  });
-  try {
-    await open();
-    const img = host.querySelector("img");
-    expect(img?.getAttribute("src")).toBe(
-      "http://127.0.0.1:43210/pub/secret/doc-1/images/fig.png",
-    );
-  } finally {
-    vi.mocked(apiURL).mockImplementation((path: string) => path);
-  }
 });

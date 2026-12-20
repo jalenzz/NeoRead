@@ -255,11 +255,11 @@ html[data-citation-window]
 html[data-citation-window]
   :is([data-slot="dialog-header"], [data-slot="alert-dialog-header"]) {
   -webkit-app-region: drag;
-  app-region: drag;
+  --app-region: drag;
 }
 html[data-citation-window] :is(button, input, select, textarea, a) {
   -webkit-app-region: no-drag;
-  app-region: no-drag;
+  --app-region: no-drag;
 }
 kbd {
   font-size: 10px;
@@ -379,6 +379,7 @@ body[data-resizing] .library-sidebar {
   cursor: col-resize;
   touch-action: none;
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 .library-sidebar-resizer::after {
   content: "";
@@ -2926,6 +2927,7 @@ body[data-resizing] .library-sidebar {
   margin-top: -24px;
   flex-shrink: 0;
   -webkit-app-region: drag;
+  --app-region: drag;
 }
 /* The gap above the floating library panel belongs to the window frame. */
 .window-top-drag {
@@ -2940,24 +2942,38 @@ body[data-resizing] .library-sidebar {
   z-index: 50;
   height: 10px;
   -webkit-app-region: drag;
+  --app-region: drag;
 }
 .app[data-platform="darwin"] :is(.library-topbar, .neoread-toolbar) {
   -webkit-app-region: drag;
+  --app-region: drag;
 }
 .app[data-platform="darwin"]
   :is(.library-topbar, .neoread-toolbar)
   :is(button, input, a, select, textarea, [role="button"]) {
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
+/* MyGo reports the room the traffic lights take; it is 0px in full screen,
+   where they hide, so the toolbars move back toward the edge. The fallback
+   is where Electron places them. */
 .app[data-platform="darwin"] .neoread-toolbar {
-  padding-left: 104px;
+  padding-left: calc(var(--mygo-titlebar-inset-left, 74px) + 30px);
 }
 /* The traffic lights are wider than the collapsed rail. */
 .app[data-platform="darwin"]
   .library-sidebar[data-collapsed]
   + .library-main
   .library-topbar {
-  padding-left: 44px;
+  padding-left: max(calc(var(--mygo-titlebar-inset-left, 74px) - 30px), 32px);
+}
+/* An inactive window's selection recedes, as AppKit's sidebars do. */
+:root[data-mygo-window-inactive] .nav-item.active {
+  background: var(--primary-5);
+}
+/* Text follows the size the desktop asks for (Accessibility > Display). */
+:root {
+  font-size: calc(16px * var(--mygo-text-scale, 1));
 }
 
 .reference-list {
@@ -5247,6 +5263,7 @@ textarea.citation-preview {
 }
 .paper-tag-summary {
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
   display: flex;
   min-width: 0;
   align-items: center;

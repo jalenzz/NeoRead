@@ -609,7 +609,7 @@ export function AgentDeck({
           }}
           showCloseButton={false}
           data-slot="agent-deck"
-          className="fixed inset-0 top-0 left-0 block h-full w-full max-w-none translate-x-0 translate-y-0 gap-0 rounded-none bg-transparent p-0 ring-0 data-open:animate-none data-closed:animate-none [-webkit-app-region:no-drag] sm:max-w-none"
+          className="fixed inset-0 top-0 left-0 block h-full w-full max-w-none translate-x-0 translate-y-0 gap-0 rounded-none bg-transparent p-0 ring-0 data-open:animate-none data-closed:animate-none [-webkit-app-region:no-drag] [--app-region:no-drag] sm:max-w-none"
         >
           <DialogTitle className="sr-only">{t("Agent 卡片")}</DialogTitle>
           <div

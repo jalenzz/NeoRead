@@ -6,9 +6,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const config = JSON.parse(await readFile(join(root, "apps/macos/mygo.json"), "utf8"));
+const config = JSON.parse(await readFile(join(root, "apps/server/cmd/neoread-macos/mygo.json"), "utf8"));
 const appName = config.name || "NeoRead";
-const app = join(root, `apps/macos/dist/darwin-${process.arch}/${appName}.app`);
+const app = join(root, `apps/server/cmd/neoread-macos/dist/darwin-${process.arch}/${appName}.app`);
 const executable = join(app, "Contents/MacOS", appName);
 const resources = join(app, "Contents/Resources");
 const processor = join(resources, "processor");
@@ -24,7 +24,9 @@ assert(!existsSync(join(processor, "dist")), "打包后仍保留重复的 proces
 assert(existsSync(join(processor, "models")), "打包后缺少版面模型");
 assert(existsSync(join(processor, "pdfium")), "打包后缺少 PDFium");
 assert(existsSync(join(resources, "bin/node")), "打包后缺少内置 Node");
-assert(existsSync(join(resources, "web/index.html")), "打包后缺少阅读器页面");
+assert(!existsSync(join(resources, "web")), "阅读器页面应嵌入可执行文件，不应留在资源目录");
+assert(!existsSync(join(resources, "bin/neoread-server")), "不应再打包独立的 neoread-server");
+assert(existsSync(join(resources, "bin/neoread")), "打包后缺少 neoread 命令行");
 
 const onnxRoot = join(processor, "node_modules/onnxruntime-node/bin/napi-v6");
 const platforms = await readdir(onnxRoot);
@@ -76,7 +78,7 @@ async function api(base, token, method, path, body, contentType) {
 }
 
 async function upload(base, token, filename, library) {
-  const bytes = await readFile(join(resources, "web/samples", filename));
+  const bytes = await readFile(join(root, "apps/web/public/samples", filename));
   const body = new FormData();
   body.append("file", new Blob([bytes]), filename);
   body.append("library", library);
@@ -103,7 +105,7 @@ child.stderr.on("data", (chunk) => {
 });
 
 try {
-  await waitFor("packaged server", () => output.includes("server.ready") && existsSync(serverInfo), 60000);
+  await waitFor("packaged library service", () => existsSync(serverInfo), 60000);
   const info = JSON.parse(await readFile(serverInfo, "utf8"));
   const pdf = await upload(info.url, info.token, "reading-notes.pdf", "papers");
   const epub = await upload(info.url, info.token, "the-art-of-reading.epub", "books");

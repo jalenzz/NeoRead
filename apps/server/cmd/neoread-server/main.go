@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -14,12 +12,11 @@ import (
 	"neoread.local/server/internal/neoread"
 	"neoread.local/server/internal/networkprobe"
 	"neoread.local/server/internal/runtimeenv"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
+	goruntime "runtime"
 	"syscall"
 	"time"
 )
@@ -119,78 +116,23 @@ func main() {
 	} else {
 		log.Printf("local logging unavailable: %v", logErr)
 	}
-	recorder.Environment = map[string]any{"mode": "server", "appVersion": neoreadVersion, "buildCommit": buildCommit, "os": runtime.GOOS, "architecture": runtime.GOARCH, "goVersion": runtime.Version()}
-	slog.Info("server.start", "appVersion", neoreadVersion, "buildCommit", buildCommit, "goVersion", runtime.Version())
-	unlock, err := neoread.LockLibrary(root)
+	recorder.Environment = map[string]any{"mode": "server", "appVersion": neoreadVersion, "buildCommit": buildCommit, "os": goruntime.GOOS, "architecture": goruntime.GOARCH, "goVersion": goruntime.Version()}
+	slog.Info("server.start", "appVersion", neoreadVersion, "buildCommit", buildCommit, "goVersion", goruntime.Version())
+	runtime, err := neoread.Run(neoread.RunOptions{
+		Root:           root,
+		Port:           *port,
+		Web:            *web,
+		Token:          os.Getenv("NEOREAD_TOKEN"),
+		Connector:      *connector,
+		CiteCredential: *citeCredential,
+		CitePlugins:    *citePlugins,
+		Version:        neoreadVersion,
+		Diagnostics:    recorder,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer unlock()
-	store, err := neoread.OpenLibrary(root)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer store.DB.Close()
-	token := os.Getenv("NEOREAD_TOKEN")
-	if token == "" {
-		b := make([]byte, 32)
-		if _, err = rand.Read(b); err != nil {
-			log.Fatal(err)
-		}
-		token = hex.EncodeToString(b)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:"+*port)
-	if err != nil {
-		log.Fatal(err)
-	}
-	recorder.Secrets = append(recorder.Secrets, token)
-	server := neoread.NewServer(store, token, *web)
-	server.SetDiagnostics(recorder)
-	defer server.Close()
-	if err := server.PrepareStartupSettings(); err != nil {
-		log.Fatal(err)
-	}
-	runContext, cancelRun := context.WithCancel(context.Background())
-	defer cancelRun()
-	context.AfterFunc(runContext, runtimeenv.Default.Stop)
-	server.StartPiWorker(runContext)
-	stopAutomations := server.StartWorkbenchAutomations(runContext)
-	defer stopAutomations()
-	stopProcessing := server.StartProcessingAsync(runContext)
-	defer func() { cancelRun(); runtimeenv.Default.Stop(); stopProcessing() }()
-	if !*connector {
-		server.SetConnectorUnavailable("disabled")
-	} else {
-		connectorListener, connectorError := net.Listen("tcp", "127.0.0.1:"+neoread.ConnectorPort)
-		if connectorError != nil {
-			server.SetConnectorUnavailable("port-in-use")
-			log.Printf("NeoRead Connector unavailable: %v", connectorError)
-		} else {
-			server.SetConnectorAvailable(true)
-			server.SetCitePlugins(*citePlugins)
-			if *citeCredential == "" {
-				if config, configErr := os.UserConfigDir(); configErr == nil {
-					*citeCredential = filepath.Join(config, "NeoRead", "cite-credential")
-				}
-			}
-			if *citeCredential != "" {
-				if credentialErr := server.SetCiteCredential(*citeCredential); credentialErr != nil {
-					log.Printf("citation plugins unavailable: %v", credentialErr)
-				}
-			}
-			connectorHTTP := &http.Server{Handler: server.ConnectorHandler(), ReadHeaderTimeout: 10 * time.Second}
-			go func() { _ = connectorHTTP.Serve(connectorListener) }()
-			defer connectorHTTP.Shutdown(context.Background())
-		}
-	}
-	httpServer := &http.Server{BaseContext: func(net.Listener) context.Context { return runContext }, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
-	removeDiscovery, discoveryErr := neoread.WriteDiscovery(root, neoread.Discovery{URL: "http://" + listener.Addr().String(), Token: token, PID: os.Getpid(), Version: neoreadVersion})
-	if discoveryErr != nil {
-		log.Printf("command line discovery unavailable: %v", discoveryErr)
-	} else {
-		defer removeDiscovery()
-	}
-	ready, _ := json.Marshal(map[string]string{"url": "http://" + listener.Addr().String(), "token": token})
+	ready, _ := json.Marshal(map[string]string{"url": runtime.URL, "token": runtime.Token})
 	fmt.Println(string(ready))
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -200,15 +142,15 @@ func main() {
 			stop <- os.Interrupt
 		}()
 	}
-	go func() {
-		<-stop
-		slog.Info("server.stopping")
-		cancelRun()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(ctx)
-	}()
-	if err = httpServer.Serve(listener); err != http.ErrServerClosed {
-		log.Fatal(err)
+	select {
+	case <-stop:
+	case <-runtime.Done():
+	}
+	serveErr := runtime.Err()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = runtime.Close(ctx)
+	if serveErr != nil {
+		log.Fatal(serveErr)
 	}
 }

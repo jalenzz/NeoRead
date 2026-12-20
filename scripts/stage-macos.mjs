@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, rm, copyFile, chmod, realpath } from "node:fs/promises";
+import { cp, mkdir, rm, copyFile, chmod, realpath, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { trimMacosStage } from "./trim-macos-stage.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const macos = join(root, "apps/macos");
+const macos = join(root, "apps/server/cmd/neoread-macos");
 const platform = `darwin-${process.arch}`;
 const staging = join(macos, "resources", platform);
 const pnpm = process.env.npm_execpath;
@@ -45,7 +45,11 @@ run(process.execPath, [
 await mkdir(join(staging, "agent/dist"), { recursive: true });
 await cp(join(root, "apps/agent/dist/main.mjs"), join(staging, "agent/dist/main.mjs"));
 
-await cp(join(root, "apps/web/dist"), join(staging, "web"), { recursive: true });
+// The renderer is embedded in the executable from the package's web/ directory.
+const embedded = join(macos, "web");
+await rm(embedded, { recursive: true, force: true });
+await cp(join(root, "apps/web/dist"), embedded, { recursive: true });
+await writeFile(join(embedded, ".gitkeep"), "");
 await cp(join(root, "apps/cite-plugins/wps"), join(staging, "cite-plugins/wps"), {
   recursive: true,
 });
@@ -59,7 +63,7 @@ await cp(
   join(staging, "cite-plugins/word/NeoRead.dotm"),
 );
 
-for (const name of ["neoread-server", "neoread"]) {
+for (const name of ["neoread"]) {
   await copyFile(join(root, "apps/desktop/bin", name), join(staging, "bin", name));
   await chmod(join(staging, "bin", name), 0o755);
 }
@@ -108,5 +112,15 @@ async function bundleNode(source, bin) {
   for (const name of copied.keys()) {
     run("codesign", ["--force", "--sign", "-", join(bin, name)]);
   }
-  run("codesign", ["--force", "--sign", "-", join(bin, "node")]);
+  // V8 compiles code as it runs; under the hardened runtime of a signed
+  // build Node needs allow-jit. mygo build keeps the entitlements code was
+  // signed with, so they are given here, where Node is staged.
+  run("codesign", [
+    "--force",
+    "--sign",
+    "-",
+    "--entitlements",
+    join(macos, "node.entitlements.plist"),
+    join(bin, "node"),
+  ]);
 }

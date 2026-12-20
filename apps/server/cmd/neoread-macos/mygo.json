@@ -1,0 +1,29 @@
+{
+  "name": "NeoRead Beta",
+  "slug": "neoread",
+  "identifier": "io.github.cynicalight.neoread.beta",
+  "version": "0.14.1",
+  "urlSchemes": [
+    "neoread"
+  ],
+  "bindings": "../../../web/src/desktop/mygo.ts",
+  "fileAssociations": [
+    {
+      "ext": [
+        "pdf"
+      ],
+      "name": "PDF Document",
+      "mimeType": "application/pdf"
+    },
+    {
+      "ext": [
+        "epub"
+      ],
+      "name": "EPUB Document",
+      "mimeType": "application/epub+zip"
+    }
+  ],
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  }
+}

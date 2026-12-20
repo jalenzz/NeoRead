@@ -41,13 +41,13 @@ export function AppCrash() {
   return (
     <div
       role="alert"
-      className="flex h-screen flex-col items-center justify-center gap-3 text-sm [-webkit-app-region:drag]"
+      className="flex h-screen flex-col items-center justify-center gap-3 text-sm [-webkit-app-region:drag] [--app-region:drag]"
     >
       <p>{t("界面出现错误")}</p>
       <Button
         variant="outline"
         size="sm"
-        className="[-webkit-app-region:no-drag]"
+        className="[-webkit-app-region:no-drag] [--app-region:no-drag]"
         onClick={() => location.reload()}
       >
         {t("重新加载")}

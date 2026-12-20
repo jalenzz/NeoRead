@@ -62,7 +62,7 @@ function ResizablePanelGroup({
             data-slot="resizable-drag-cursor"
             aria-hidden
             className={cn(
-              "fixed inset-0 z-[2147483647] [-webkit-app-region:no-drag]",
+              "fixed inset-0 z-[2147483647] [-webkit-app-region:no-drag] [--app-region:no-drag]",
               dragging === "row" ? "cursor-row-resize" : "cursor-col-resize",
             )}
           />,

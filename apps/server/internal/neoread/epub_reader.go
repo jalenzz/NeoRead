@@ -476,7 +476,7 @@ func (s *Server) epubChapterHTML(w http.ResponseWriter, r *http.Request) {
 			fail(w, 422, "暂不支持固定版式、竖排或从右向左阅读的 EPUB")
 			return
 		}
-		rendered, blocks, err := renderEPUBChapter(href, string(source), "/pub/"+url.PathEscape(s.Token)+"/"+url.PathEscape(id)+"/")
+		rendered, blocks, err := renderEPUBChapter(href, string(source), s.publicationBase(r.Context(), id))
 		if err != nil {
 			fail(w, 500, "无法读取 EPUB 章节")
 			return

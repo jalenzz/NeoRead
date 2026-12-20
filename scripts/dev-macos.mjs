@@ -18,7 +18,7 @@ run(process.execPath, [pnpm, "--filter", "@neoread/web", "build"], root, {
   NODE_OPTIONS: [process.env.NODE_OPTIONS, "--max-old-space-size=8192"].filter(Boolean).join(" "),
 });
 
-const macos = fileURLToPath(new URL("../apps/macos/", import.meta.url));
+const macos = fileURLToPath(new URL("../apps/server/cmd/neoread-macos/", import.meta.url));
 const child = spawn("go", ["tool", "mygo", "dev"], {
   cwd: macos,
   stdio: "inherit",

@@ -55,7 +55,7 @@ export function CommandLineSettings({ open }: { open: boolean }) {
           />
         </p>
       ) : (
-        <div className="flex flex-wrap items-center gap-3 [-webkit-app-region:no-drag]">
+        <div className="flex flex-wrap items-center gap-3 [-webkit-app-region:no-drag] [--app-region:no-drag]">
           <Button
             variant="outline"
             disabled={!status || busy || status.conflict}

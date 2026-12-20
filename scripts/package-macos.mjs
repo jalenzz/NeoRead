@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,4 +22,15 @@ run(process.execPath, [pnpm, "--filter", "@neoread/web", "build"], root, {
   NODE_OPTIONS: [process.env.NODE_OPTIONS, "--max-old-space-size=8192"].filter(Boolean).join(" "),
 });
 run(process.execPath, [fileURLToPath(new URL("./stage-macos.mjs", import.meta.url))]);
-run("go", ["tool", "mygo", "build"], join(root, "apps/macos"));
+run("go", ["tool", "mygo", "build"], join(root, "apps/server/cmd/neoread-macos"), {
+  ...process.env,
+  MYGO_LDFLAGS: [process.env.MYGO_LDFLAGS, versionFlags()].filter(Boolean).join(" "),
+});
+
+// The app runs the library service in process; it reports the same version
+// and commit as the neoread-server sidecar does.
+function versionFlags() {
+  const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout?.trim() || "";
+  return `-X main.neoreadVersion=${version} -X main.buildCommit=${/^[a-f0-9]{40}$/.test(commit) ? commit : "unknown"}`;
+}

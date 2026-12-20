@@ -244,8 +244,8 @@ async function launchWeb() {
 
 async function launchMacos() {
   const pkg = readJson(join(repoRoot, "package.json"));
-  if (!pkg.scripts?.["dev:macos"] || !existsSync(join(repoRoot, "apps/macos/go.mod"))) {
-    fail("当前 checkout 没有 pnpm dev:macos。先切到含 apps/macos 的分支。");
+  if (!pkg.scripts?.["dev:macos"] || !existsSync(join(repoRoot, "apps/server/cmd/neoread-macos/mygo.json"))) {
+    fail("当前 checkout 没有 pnpm dev:macos。先切到含 apps/server/cmd/neoread-macos 的分支。");
   }
   const runId = randomBytes(4).toString("hex");
   const evidenceDir =
@@ -296,19 +296,23 @@ async function launchMacos() {
     try {
       page = await macosEval(
         state,
-        `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, platform: window.neoreadDesktop && window.neoreadDesktop.platform, token: sessionStorage.getItem("neoread-session") || ""})`,
+        `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, platform: window.neoreadDesktop && window.neoreadDesktop.platform})`,
       );
-      return Boolean(page?.desktop && String(page.href || "").startsWith("http://127.0.0.1:") && page.token);
+      return Boolean(page?.desktop && String(page.href || "").startsWith("mygo://localhost/"));
     } catch {
       return false;
     }
-  }, 120000, "mygo 窗口加载本机 Go 服务并写入 token");
+  }, 120000, "mygo 窗口从 mygo://localhost 加载阅读器");
   const library = await macosEval(state, `(async () => await window.neoreadDesktop.libraryLocation())()`);
   if (!library) fail("mygo 窗口没有返回书库位置");
   state.library = library;
-  state.token = page.token;
-  state.webUrl = new URL(page.href).origin;
-  state.apiUrl = state.webUrl;
+  // The page holds no token; side-effect checks use the loopback service
+  // that the in-process library publishes for the neoread command line.
+  await waitFor(() => existsSync(join(library, "server.json")), 60000, "书库写出 server.json");
+  const info = readJson(join(library, "server.json"));
+  state.token = info.token;
+  state.webUrl = "mygo://localhost";
+  state.apiUrl = info.url;
   await waitFor(async () => {
     try {
       const docs = await api(state, "/api/documents");
