@@ -5,21 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Stubs below are incrementally replaced by full implementations in Tasks 5-6.
-
-func renderReaderHost(app *AppStore) {
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(8)).Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Button("返回书库").OnClick(func() { app.ReturnToLibrary() })
-			ui.Text(func() string {
-				if doc, ok := app.DocumentByID(app.ReaderFocus.Get()); ok {
-					return docDisplayTitle(doc)
-				}
-				return "阅读器"
-			}).Style(styleTitle)
-		})
-	})
-}
+// Stub below is replaced in Task 6 (native-settings-center).
 
 func renderSettingsDialog(app *AppStore) {
 	ui.Dialog(app.SettingsOpen, func(panel ui.Element) {
@@ -30,13 +16,5 @@ func renderSettingsDialog(app *AppStore) {
 				ui.Button("关闭").OnClick(func() { app.SettingsOpen.Set(false) })
 			})
 		})
-	})
-}
-
-func renderExportDocumentDialog(app *AppStore, panel ui.Element) {
-	panel.Label("导出文档")
-	ui.Column().Style(s.Gap(10)).Children(func() {
-		ui.Text("导出文档").Style(styleTitle)
-		ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
 	})
 }
