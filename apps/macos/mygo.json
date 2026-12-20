@@ -1,0 +1,19 @@
+{
+  "name": "NeoRead",
+  "slug": "neoread",
+  "identifier": "io.github.cynicalight.neoread",
+  "version": "0.14.1",
+  "urlSchemes": ["neoread"],
+  "fileAssociations": [
+    {
+      "ext": ["pdf"],
+      "name": "PDF Document",
+      "mimeType": "application/pdf"
+    },
+    {
+      "ext": ["epub"],
+      "name": "EPUB Document",
+      "mimeType": "application/epub+zip"
+    }
+  ]
+}
