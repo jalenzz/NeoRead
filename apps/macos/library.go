@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,7 +63,12 @@ func existingDatabase(directory string) (string, error) {
 }
 
 func saveLibraryDirectory(userData, destination string) error {
-	temporary := filepath.Join(userData, "library-location.tmp")
+	if err := os.MkdirAll(userData, 0o700); err != nil {
+		return err
+	}
+	suffix := make([]byte, 8)
+	_, _ = rand.Read(suffix)
+	temporary := filepath.Join(userData, "library-location."+hex.EncodeToString(suffix)+".tmp")
 	payload, err := json.Marshal(map[string]string{"directory": destination})
 	if err != nil {
 		return err
@@ -69,7 +76,11 @@ func saveLibraryDirectory(userData, destination string) error {
 	if err := os.WriteFile(temporary, append(payload, '\n'), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(temporary, filepath.Join(userData, "library-location.json"))
+	if err := os.Rename(temporary, filepath.Join(userData, "library-location.json")); err != nil {
+		_ = os.Remove(temporary)
+		return err
+	}
+	return nil
 }
 
 func resetLibraryDirectory(userData string) error {

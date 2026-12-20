@@ -11,21 +11,55 @@ import (
 )
 
 type runtimePaths struct {
-	root         string
-	server       string
-	web          string
-	agent        string
-	processor    string
-	citePlugin   string
-	cli          string
-	node         string
-	library      string
-	libraryWarn  string
-	logs         string
-	userData     string
-	installation string
-	packaged     bool
-	proxyEnv     map[string]string
+	root            string
+	server          string
+	web             string
+	agent           string
+	processor       string
+	citePlugin      string
+	cli             string
+	node            string
+	library         string
+	libraryWarn     string
+	logs            string
+	userData        string
+	appData         string
+	installation    string
+	packaged        bool
+	enableConnector bool
+	proxyEnv        map[string]string
+}
+
+type devIsolationConfig struct {
+	userDataDirectory string
+	registerProtocol  bool
+	enableConnector   bool
+}
+
+func devIsolation(packaged bool, getenv func(string) string) devIsolationConfig {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if packaged {
+		return devIsolationConfig{
+			registerProtocol: true,
+			enableConnector:  true,
+		}
+	}
+	return devIsolationConfig{
+		userDataDirectory: "NeoRead Dev",
+		registerProtocol:  getenv("NEOREAD_DEV_PROTOCOL") == "1",
+		enableConnector:   getenv("NEOREAD_DEV_CONNECTOR") == "1",
+	}
+}
+
+func isolatedUserData(defaultUserData string, packaged bool, getenv func(string) string) (appData, userData string) {
+	appData = filepath.Dir(defaultUserData)
+	iso := devIsolation(packaged, getenv)
+	if iso.userDataDirectory != "" {
+		return appData, filepath.Join(appData, iso.userDataDirectory)
+	}
+	return appData, defaultUserData
 }
 
 func findRepoRoot(starts ...string) (string, error) {
@@ -100,7 +134,7 @@ func packagedRuntime(resources string) (runtimePaths, bool) {
 	}, true
 }
 
-func resolveRuntime(userData, logs string) (runtimePaths, error) {
+func resolveRuntime(defaultUserData, defaultLogs string) (runtimePaths, error) {
 	var paths runtimePaths
 	if resources, err := mygo.App.Path(mygo.PathResources); err == nil {
 		if packaged, ok := packagedRuntime(resources); ok {
@@ -129,28 +163,43 @@ func resolveRuntime(userData, logs string) (runtimePaths, error) {
 			node:       node,
 		}
 	}
+	if developmentApp() {
+		paths.packaged = false
+	}
+	iso := devIsolation(paths.packaged, os.Getenv)
+	paths.enableConnector = iso.enableConnector
+	appData, userData := isolatedUserData(defaultUserData, paths.packaged, os.Getenv)
+	paths.appData = appData
+	paths.userData = userData
+	logs := filepath.Join(userData, "logs")
 	for _, path := range []string{paths.server, paths.web, paths.agent, paths.processor, paths.node} {
 		if _, err := os.Stat(path); err != nil {
 			return runtimePaths{}, fmt.Errorf("缺少运行文件 %s", path)
 		}
 	}
-	library, err := libraryDirectory(userData)
-	if err != nil {
-		paths.libraryWarn = err.Error()
-		library = filepath.Join(userData, "library")
-	} else if err := os.MkdirAll(library, 0o700); err != nil {
+	if err := os.MkdirAll(userData, 0o700); err != nil {
 		return runtimePaths{}, err
 	}
 	if err := os.MkdirAll(logs, 0o700); err != nil {
 		return runtimePaths{}, err
 	}
-	paths.library = library
 	paths.logs = logs
-	paths.userData = userData
-	if developmentApp() {
-		paths.packaged = false
-	}
 	return paths, nil
+}
+
+func resolveLibraryIntoPaths(paths *runtimePaths) error {
+	library, err := libraryDirectory(paths.userData)
+	if err != nil {
+		paths.libraryWarn = err.Error()
+		paths.library = filepath.Join(paths.userData, "library")
+		return nil
+	}
+	if err := os.MkdirAll(library, 0o700); err != nil {
+		return err
+	}
+	paths.library = library
+	paths.libraryWarn = ""
+	return nil
 }
 
 func developmentApp() bool {

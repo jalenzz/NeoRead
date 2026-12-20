@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 var chatAttachmentID = regexp.MustCompile(`^local-[0-9a-f-]{1,80}$`)
@@ -18,6 +21,7 @@ var chatOpenableTypes = map[string]bool{
 }
 
 type chatFileStore struct {
+	mu    sync.Mutex
 	path  string
 	limit int
 }
@@ -26,27 +30,52 @@ func newChatFileStore(path string) *chatFileStore {
 	return &chatFileStore{path: path, limit: 1000}
 }
 
-func (s *chatFileStore) load() map[string]string {
+func validChatAttachmentIDs(ids []string) bool {
+	if len(ids) == 0 || len(ids) > 2 {
+		return false
+	}
+	for _, id := range ids {
+		if !chatAttachmentID.MatchString(id) {
+			return false
+		}
+	}
+	return true
+}
+
+// loadLocked returns entries oldest first, like the Electron store's Map, so
+// the limit evicts the least recently remembered attachments.
+func (s *chatFileStore) loadLocked() [][2]string {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
-		return map[string]string{}
+		return nil
 	}
 	var entries [][2]string
 	if json.Unmarshal(data, &entries) != nil {
-		return map[string]string{}
+		return nil
 	}
-	out := map[string]string{}
+	out := make([][2]string, 0, len(entries))
+	index := map[string]int{}
 	for _, entry := range entries {
-		out[entry[0]] = entry[1]
+		if i, ok := index[entry[0]]; ok {
+			out[i][1] = entry[1]
+			continue
+		}
+		index[entry[0]] = len(out)
+		out = append(out, entry)
 	}
 	return out
 }
 
-func (s *chatFileStore) save(paths map[string]string) error {
-	entries := make([][2]string, 0, len(paths))
-	for id, path := range paths {
-		entries = append(entries, [2]string{id, path})
+func (s *chatFileStore) lookupLocked(id string) string {
+	for _, entry := range s.loadLocked() {
+		if entry[0] == id {
+			return entry[1]
+		}
 	}
+	return ""
+}
+
+func (s *chatFileStore) saveLocked(entries [][2]string) error {
 	payload, err := json.Marshal(entries)
 	if err != nil {
 		return err
@@ -54,11 +83,17 @@ func (s *chatFileStore) save(paths map[string]string) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	temporary := s.path + ".tmp"
+	suffix := make([]byte, 8)
+	_, _ = rand.Read(suffix)
+	temporary := s.path + "." + hex.EncodeToString(suffix) + ".tmp"
 	if err := os.WriteFile(temporary, payload, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(temporary, s.path)
+	if err := os.Rename(temporary, s.path); err != nil {
+		_ = os.Remove(temporary)
+		return err
+	}
+	return nil
 }
 
 func (s *chatFileStore) rememberBytes(ids []string, name string, data []byte, cacheDir string) error {
@@ -68,7 +103,7 @@ func (s *chatFileStore) rememberBytes(ids []string, name string, data []byte, ca
 	if !chatOpenableTypes[strings.ToLower(filepath.Ext(name))] {
 		return nil
 	}
-	if len(ids) == 0 {
+	if !validChatAttachmentIDs(ids) {
 		return nil
 	}
 	dir := filepath.Join(cacheDir, ids[0])
@@ -83,33 +118,44 @@ func (s *chatFileStore) rememberBytes(ids []string, name string, data []byte, ca
 }
 
 func (s *chatFileStore) remember(ids []string, path string) error {
-	if len(ids) == 0 || len(ids) > 2 || !filepath.IsAbs(path) || !chatOpenableTypes[strings.ToLower(filepath.Ext(path))] {
+	if !validChatAttachmentIDs(ids) || !filepath.IsAbs(path) || !chatOpenableTypes[strings.ToLower(filepath.Ext(path))] {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replaced := map[string]bool{}
 	for _, id := range ids {
-		if !chatAttachmentID.MatchString(id) {
-			return nil
+		replaced[id] = true
+	}
+	entries := s.loadLocked()
+	kept := entries[:0]
+	for _, entry := range entries {
+		if !replaced[entry[0]] {
+			kept = append(kept, entry)
 		}
 	}
-	paths := s.load()
 	for _, id := range ids {
-		delete(paths, id)
-		paths[id] = path
-	}
-	for id := range paths {
-		if len(paths) <= s.limit {
-			break
+		if replaced[id] {
+			kept = append(kept, [2]string{id, path})
+			delete(replaced, id)
 		}
-		delete(paths, id)
 	}
-	return s.save(paths)
+	if len(kept) > s.limit {
+		kept = kept[len(kept)-s.limit:]
+	}
+	return s.saveLocked(kept)
 }
 
 func (s *chatFileStore) known(ids []string) []bool {
 	if len(ids) > 64 {
 		ids = ids[:64]
 	}
-	paths := s.load()
+	s.mu.Lock()
+	paths := map[string]string{}
+	for _, entry := range s.loadLocked() {
+		paths[entry[0]] = entry[1]
+	}
+	s.mu.Unlock()
 	out := make([]bool, len(ids))
 	for i, id := range ids {
 		out[i] = chatAttachmentID.MatchString(id) && paths[id] != ""
@@ -120,7 +166,9 @@ func (s *chatFileStore) known(ids []string) []bool {
 func (s *chatFileStore) open(id string, openPath func(string) error) error {
 	path := ""
 	if chatAttachmentID.MatchString(id) {
-		path = s.load()[id]
+		s.mu.Lock()
+		path = s.lookupLocked(id)
+		s.mu.Unlock()
 	}
 	if path == "" {
 		return fmt.Errorf("这个附件没有记录本机文件位置，无法用系统软件打开。")

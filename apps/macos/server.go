@@ -21,6 +21,8 @@ type readyInfo struct {
 	Token string `json:"token"`
 }
 
+var serverStopTimeout = 10 * time.Second
+
 type localServer struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
@@ -29,6 +31,7 @@ type localServer struct {
 	done    chan struct{}
 	exitErr error
 	stopMu  sync.Mutex
+	logs    *diagnosticLogs
 }
 
 func newToken() (string, error) {
@@ -50,13 +53,12 @@ func parseReadyLine(line string) (readyInfo, error) {
 	return ready, nil
 }
 
-func startServer(paths runtimePaths) (*localServer, error) {
+func startServer(paths runtimePaths, diagnostics *diagnosticLogs) (*localServer, error) {
 	token, err := newToken()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(
-		paths.server,
+	args := []string{
 		"--port", "0",
 		"--logs", paths.logs,
 		"--data", paths.library,
@@ -64,10 +66,14 @@ func startServer(paths runtimePaths) (*localServer, error) {
 		"--desktop-runtime",
 		"--web", paths.web,
 		"--cite-plugins", paths.citePlugin,
-	)
-	if !paths.packaged {
-		cmd.Args = append(cmd.Args, "--connector=false")
 	}
+	if diagnostics != nil && diagnostics.session != "" {
+		args = append(args, "--session", diagnostics.session)
+	}
+	if !paths.enableConnector {
+		args = append(args, "--connector=false")
+	}
+	cmd := exec.Command(paths.server, args...)
 	cmd.Env = applyProxyEnv(os.Environ(), paths.proxyEnv)
 	cmd.Env = append(cmd.Env,
 		"NEOREAD_TOKEN="+token,
@@ -91,16 +97,19 @@ func startServer(paths runtimePaths) (*localServer, error) {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		diagnostics.recordEntry("desktop", "error", "server.spawn_failed", err.Error(), nil)
 		return nil, err
 	}
 	go func() {
 		scanner := bufio.NewScanner(stderr)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
-			slog.Error("server.stderr", "detail", scanner.Text())
+			line := scanner.Text()
+			slog.Error("server.stderr", "detail", line)
+			diagnostics.recordServerStderr(line)
 		}
 	}()
-	server := &localServer{cmd: cmd, stdin: stdin, token: token, done: make(chan struct{})}
+	server := &localServer{cmd: cmd, stdin: stdin, token: token, done: make(chan struct{}), logs: diagnostics}
 	go func() {
 		server.exitErr = cmd.Wait()
 		close(server.done)
@@ -128,6 +137,7 @@ func startServer(paths runtimePaths) (*localServer, error) {
 		}
 		server.url = ready.URL
 		slog.Info("server.ready", "url", ready.URL)
+		diagnostics.record("server.ready", "")
 		return server, nil
 	case err := <-errCh:
 		_ = server.stop()
@@ -154,7 +164,9 @@ func (s *localServer) stop() error {
 	case <-s.done:
 		s.cmd = nil
 		return s.exitErr
-	case <-time.After(10 * time.Second):
+	case <-time.After(serverStopTimeout):
+		// Stdin EOF should let Go close sessions; record when it had to be killed.
+		s.logs.recordEntry("desktop", "warn", "server.stop_failed", "", map[string]any{"reasonCode": "timeout"})
 		_ = s.cmd.Process.Kill()
 		<-s.done
 		s.cmd = nil
