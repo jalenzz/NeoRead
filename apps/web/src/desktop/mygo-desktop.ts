@@ -8,6 +8,7 @@ import type {
   ProxyCheckResult,
   ProxySettings,
   ProxySettingsState,
+  UpdateProgress,
 } from "@neoread/core";
 import { Desktop, events } from "./mygo";
 
@@ -47,6 +48,7 @@ export function createMygoDesktop(
   let library: (() => void) | undefined;
   let citation: Listener<CiteEvent>;
   let link: Listener<NeoReadLinkTarget>;
+  let update: Listener<UpdateProgress | null>;
   const localFiles = new WeakSet<File>();
   const rememberLocalFiles = (list: FileList | null | undefined) => {
     if (!list) return;
@@ -81,6 +83,9 @@ export function createMygoDesktop(
   events.neoreadLibraryChanged.on(() => library?.());
   events.neoreadCitationEvent.on((event) => citation?.(event as CiteEvent));
   events.neoreadOpenLink.on((target) => link?.(target));
+  events.neoreadUpdateProgress.on((progress) =>
+    update?.(progress as UpdateProgress | null),
+  );
   const listen = <T>(
     set: (value: T | undefined) => void,
     get: () => T | undefined,
@@ -128,6 +133,12 @@ export function createMygoDesktop(
       (await Desktop.checkProxy(settings)) as ProxyCheckResult,
     restart: () => Desktop.restart(),
     checkForUpdates: () => Desktop.checkForUpdates(),
+    onUpdateProgress: (callback) =>
+      listen(
+        (v) => (update = v),
+        () => update,
+        callback,
+      ),
     setDocumentTabActive: (active) => Desktop.setDocumentTabActive(active),
     findEndNoteLibraries: (id) => Desktop.findEndNoteLibraries(id),
     cancelEndNoteSearch: (id) => Desktop.cancelEndNoteSearch(id),

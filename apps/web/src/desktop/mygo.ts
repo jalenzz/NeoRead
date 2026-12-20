@@ -81,6 +81,14 @@ export interface ProxySettingsState {
   warning?: string;
 }
 
+/** updateProgress mirrors UpdateProgress of @neoread/core; nil clears it. */
+export interface UpdateProgress {
+  version: string;
+  phase: string;
+  received: number;
+  total?: number;
+}
+
 // ---- Services ----
 
 export const Desktop = {
@@ -88,6 +96,10 @@ export const Desktop = {
   cancelEndNoteSearch: bind<[string], void>("Desktop.CancelEndNoteSearch", (id: string) => [id]),
   cancelMarkdownPDF: bind<[string], void>("Desktop.CancelMarkdownPDF", (id: string) => [id]),
   chatFilesKnown: bind<[string[]], boolean[]>("Desktop.ChatFilesKnown", (ids: string[]) => [ids]),
+  /**
+   * CheckForUpdates looks for a signed update with mygo.Updater, and on
+   * confirmation installs it and restarts through the usual close flush.
+   */
   checkForUpdates: bind<[], void>("Desktop.CheckForUpdates", () => []),
   checkProxy: bind<[ProxySettings], ProxyCheckResult>("Desktop.CheckProxy", (settings: ProxySettings) => [settings]),
   chooseChatWorkDirectory: bind<[], string>("Desktop.ChooseChatWorkDirectory", () => []),
@@ -142,6 +154,7 @@ export const Desktop = {
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
   neoreadCitationEvent: event<CiteEvent>("neoread:citation-event"),
+  neoreadUpdateProgress: event<UpdateProgress | null>("neoread:update-progress"),
   neoreadFlush: event<{}>("neoread:flush"),
   neoreadOpenFiles: event<OpenedFiles>("neoread:open-files"),
   neoreadLibraryChanged: event<{}>("neoread:library-changed"),

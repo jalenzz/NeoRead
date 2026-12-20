@@ -1005,9 +1005,66 @@ func (d *Desktop) OpenPaperAttachment(documentID, attachmentID string) (string, 
 	return openPaperAttachment(server, filepath.Join(userData, "paper-attachments"), documentID, attachmentID, mygo.Shell.OpenPath)
 }
 
-func (d *Desktop) CheckForUpdates() error {
-	return fmt.Errorf("当前构建未配置更新通道")
+// CheckForUpdates looks for a signed update with mygo.Updater, and on
+// confirmation installs it and restarts through the usual close flush.
+func (d *Desktop) CheckForUpdates(ctx context.Context) error {
+	if !mygo.Updater.Enabled() {
+		return fmt.Errorf("当前构建未配置更新通道")
+	}
+	window := mygo.CallerWindow(ctx)
+	update, err := mygo.Updater.Check(ctx)
+	if err != nil {
+		d.diagnosticLog().recordEntry("desktop", "warn", "update.check_failed", err.Error(), nil)
+		return fmt.Errorf("检查更新失败，请稍后重试")
+	}
+	if update == nil {
+		_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: window, Type: mygo.MessageInfo, Message: "NeoRead 已是最新版本", Buttons: []string{"好"}})
+		return nil
+	}
+	answer, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:  window,
+		Type:    mygo.MessageQuestion,
+		Message: "NeoRead " + update.Version + " 可以更新",
+		Detail:  "下载完成后将保存阅读数据并重启。",
+		Buttons: []string{"下载并重启", "稍后"},
+	})
+	if err != nil || answer.Button != 0 {
+		return err
+	}
+	emit := func(progress *updateProgress) {
+		if window != nil {
+			_ = updateProgressEvent.Emit(window, progress)
+		}
+	}
+	started := time.Now()
+	err = update.Install(context.Background(), func(downloaded, total int64) {
+		emit(&updateProgress{Version: update.Version, Phase: "download", Received: downloaded, Total: total})
+	})
+	emit(nil)
+	if err != nil {
+		d.diagnosticLog().recordEntry("desktop", "error", "update.install_failed", err.Error(), map[string]any{"durationMs": time.Since(started).Milliseconds()})
+		return fmt.Errorf("更新安装失败，请稍后重试")
+	}
+	d.diagnosticLog().recordEntry("desktop", "info", "update.installed", "", map[string]any{"version": update.Version, "durationMs": time.Since(started).Milliseconds()})
+	state.requestRestart(nil)
+	return nil
 }
+
+func (d *Desktop) diagnosticLog() *diagnosticLogs {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.diagnostics
+}
+
+// updateProgress mirrors UpdateProgress of @neoread/core; nil clears it.
+type updateProgress struct {
+	Version  string `json:"version"`
+	Phase    string `json:"phase"`
+	Received int64  `json:"received"`
+	Total    int64  `json:"total,omitempty"`
+}
+
+var updateProgressEvent = mygo.NewEvent[*updateProgress]("neoread:update-progress")
 
 func (d *Desktop) importOpened(paths []string) {
 	server, _, _ := d.current()
