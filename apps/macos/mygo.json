@@ -1,7 +1,7 @@
 {
-  "name": "NeoRead",
+  "name": "NeoRead Beta",
   "slug": "neoread",
-  "identifier": "io.github.cynicalight.neoread",
+  "identifier": "io.github.cynicalight.neoread.beta",
   "version": "0.14.1",
   "urlSchemes": ["neoread"],
   "frontendDist": "../web/dist",
