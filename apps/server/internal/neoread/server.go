@@ -103,20 +103,19 @@ func NewServer(s *Store, token, web string) *Server { return &Server{Store: s, T
 
 func allowedAPIOrigin(origin, requestHost string) bool {
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	if u.Scheme == "mygo" && u.Host == "localhost" {
 		return true
 	}
-	return u.Scheme == "http" && (u.Host == requestHost || u.Host == "127.0.0.1:5173")
+	return u.Scheme == "http" && (u.Host == requestHost || u.Host == "127.0.0.1:5173" || u.Host == "localhost:5173")
 }
 
 func writeAPICORS(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Vary", "Origin")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-NeoRead-Undo-Session")
 	w.Header().Set("Access-Control-Expose-Headers", "Accept-Ranges, Content-Length, Content-Range, Content-Type, X-NeoRead-Request-ID")
 }
 func id() string                                    { b := make([]byte, 16); _, _ = rand.Read(b); return hex.EncodeToString(b) }
@@ -426,6 +425,7 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 403, "invalid host")
 			return
 		}
+		w.Header().Add("Vary", "Origin")
 		origin := r.Header.Get("Origin")
 		if origin != "" && !allowedAPIOrigin(origin, r.Host) {
 			fail(w, 403, "invalid origin")

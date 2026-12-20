@@ -335,15 +335,34 @@ func TestAuthBoundaries(t *testing.T) {
 		if !strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
 			t.Fatal(w.Header().Get("Access-Control-Allow-Headers"))
 		}
+		if !strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "X-NeoRead-Undo-Session") {
+			t.Fatal(w.Header().Get("Access-Control-Allow-Headers"))
+		}
+		if !strings.Contains(w.Header().Get("Access-Control-Expose-Headers"), "X-NeoRead-Request-ID") {
+			t.Fatal(w.Header().Get("Access-Control-Expose-Headers"))
+		}
 	})
 	t.Run("foreign mygo origin", func(t *testing.T) {
-		r := httptest.NewRequest("GET", "http://127.0.0.1:17840/api/documents", nil)
-		r.Header.Set("Authorization", "Bearer test-secret")
-		r.Header.Set("Origin", "mygo://evil.example")
+		for _, bad := range []string{"mygo://evil.example", "mygo://localhost/extra", "mygo://localhost@evil.example"} {
+			r := httptest.NewRequest("GET", "http://127.0.0.1:17840/api/documents", nil)
+			r.Header.Set("Authorization", "Bearer test-secret")
+			r.Header.Set("Origin", bad)
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, r)
+			if w.Code != 403 {
+				t.Fatalf("%s: status %d", bad, w.Code)
+			}
+		}
+	})
+	t.Run("vary origin without origin header", func(t *testing.T) {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:17840/api/health", nil)
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
-		if w.Code != 403 {
+		if w.Code != 200 {
 			t.Fatal(w.Code)
+		}
+		if w.Header().Get("Vary") != "Origin" {
+			t.Fatalf("expected Vary: Origin, got %q", w.Header().Get("Vary"))
 		}
 	})
 }
