@@ -61,13 +61,15 @@ func startServer(paths runtimePaths) (*localServer, error) {
 		"--logs", paths.logs,
 		"--data", paths.library,
 		"--shutdown-on-stdin",
+		"--desktop-runtime",
 		"--web", paths.web,
 		"--cite-plugins", paths.citePlugin,
 	)
 	if !paths.packaged {
 		cmd.Args = append(cmd.Args, "--connector=false")
 	}
-	cmd.Env = append(os.Environ(),
+	cmd.Env = applyProxyEnv(os.Environ(), paths.proxyEnv)
+	cmd.Env = append(cmd.Env,
 		"NEOREAD_TOKEN="+token,
 		"NEOREAD_NODE="+paths.node,
 		"NEOREAD_AGENT="+paths.agent,
@@ -163,6 +165,29 @@ func (s *localServer) stop() error {
 func (s *localServer) wait() error {
 	<-s.done
 	return s.exitErr
+}
+
+func (s *localServer) postJSON(path string, body any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, s.url+path, strings.NewReader(string(payload)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 5 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("无法传递启动环境")
+	}
+	return nil
 }
 
 func (s *localServer) getJSON(path string, dest any) error {

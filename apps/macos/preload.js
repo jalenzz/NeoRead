@@ -5,6 +5,7 @@
     files: undefined,
     library: undefined,
     citation: undefined,
+    link: undefined,
   };
   const toBase64 = (bytes) => {
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -38,6 +39,28 @@
     showDocumentFile: (id, type) => call("ShowDocumentFile", id, type),
     openDocumentFile: (id, type) => call("OpenDocumentFile", id, type),
     openExternal: (url) => call("OpenExternal", url),
+    exportDiagnostics: () => call("ExportDiagnostics"),
+    recordDiagnostic: (event) => {
+      void call("RecordDiagnostic", event || {});
+    },
+    diagnosticSettings: (settings) => {
+      void call("DiagnosticSettings", settings || {});
+    },
+    proxySettings: () => call("ProxySettings"),
+    saveProxySettings: (settings) => call("SaveProxySettings", settings),
+    checkProxy: (settings) => call("CheckProxy", settings),
+    restart: () => call("Restart"),
+    commandLine: () => call("CommandLine"),
+    setCommandLine: (installed) => call("SetCommandLine", installed),
+    onOpenLink: (callback) => {
+      listeners.link = callback;
+      void call("TakeLinks").then((targets) => {
+        (targets || []).forEach(callback);
+      });
+      return () => {
+        if (listeners.link === callback) listeners.link = undefined;
+      };
+    },
     libraryLocation: () => call("LibraryLocation"),
     libraryWarning: () => call("LibraryWarning"),
     importLibrary: () => call("ImportLibrary"),
@@ -104,5 +127,8 @@
   });
   window.mygo.on("neoread:citation-event", (event) => {
     listeners.citation?.(event);
+  });
+  window.mygo.on("neoread:open-link", (target) => {
+    listeners.link?.(target);
   });
 })();

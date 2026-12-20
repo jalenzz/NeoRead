@@ -17,6 +17,7 @@ type runtimePaths struct {
 	agent        string
 	processor    string
 	citePlugin   string
+	cli          string
 	node         string
 	library      string
 	libraryWarn  string
@@ -24,6 +25,7 @@ type runtimePaths struct {
 	userData     string
 	installation string
 	packaged     bool
+	proxyEnv     map[string]string
 }
 
 func findRepoRoot(starts ...string) (string, error) {
@@ -91,6 +93,7 @@ func packagedRuntime(resources string) (runtimePaths, bool) {
 		agent:        filepath.Join(resources, "agent", "dist", "main.mjs"),
 		processor:    filepath.Join(resources, "processor", "main.mjs"),
 		citePlugin:   filepath.Join(resources, "cite-plugins"),
+		cli:          filepath.Join(resources, "bin", "neoread"),
 		node:         node,
 		installation: resources,
 		packaged:     true,
@@ -122,6 +125,7 @@ func resolveRuntime(userData, logs string) (runtimePaths, error) {
 			agent:      filepath.Join(root, "apps", "agent", "dist", "main.mjs"),
 			processor:  filepath.Join(root, "apps", "processor", "dist", "main.mjs"),
 			citePlugin: filepath.Join(root, "apps", "cite-plugins"),
+			cli:        filepath.Join(root, "apps", "desktop", "bin", "neoread"),
 			node:       node,
 		}
 	}
@@ -143,7 +147,18 @@ func resolveRuntime(userData, logs string) (runtimePaths, error) {
 	paths.library = library
 	paths.logs = logs
 	paths.userData = userData
+	if developmentApp() {
+		paths.packaged = false
+	}
 	return paths, nil
+}
+
+func developmentApp() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(exe, string(filepath.Separator)+".mygo"+string(filepath.Separator)+"dev"+string(filepath.Separator))
 }
 
 func originOf(raw string) string {

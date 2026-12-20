@@ -3,6 +3,7 @@
   "slug": "neoread",
   "identifier": "io.github.cynicalight.neoread",
   "version": "0.14.1",
+  "urlSchemes": ["neoread"],
   "fileAssociations": [
     {
       "ext": ["pdf"],

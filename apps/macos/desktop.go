@@ -26,9 +26,16 @@ type Desktop struct {
 	userData       string
 	binary         string
 	installation   string
+	cli            string
+	packaged       bool
+	proxy          *proxyService
+	diagnostics    *diagnosticLogs
+	logs           string
 	largePapers    map[string]string
 	pending        []openedFiles
+	pendingLinks   []neoReadLinkTarget
 	claimed        bool
+	linksClaimed   bool
 	flushWait      chan flushResult
 	choosing       bool
 }
@@ -59,6 +66,9 @@ func (d *Desktop) configure(paths runtimePaths, citation *citationService) {
 	d.userData = paths.userData
 	d.binary = paths.server
 	d.installation = paths.installation
+	d.cli = paths.cli
+	d.packaged = paths.packaged
+	d.logs = paths.logs
 	d.citation = citation
 }
 
@@ -489,6 +499,132 @@ func (d *Desktop) CompleteCitation(ctx context.Context, transaction, errorText s
 		return fmt.Errorf("Invalid sender")
 	}
 	return citation.complete(mygo.CallerWindow(ctx), transaction, errorText)
+}
+
+func (d *Desktop) ProxySettings() (proxySettingsState, error) {
+	d.mu.Lock()
+	proxy := d.proxy
+	d.mu.Unlock()
+	if proxy == nil {
+		return proxySettingsState{}, fmt.Errorf("代理设置不可用")
+	}
+	return proxy.state(), nil
+}
+
+func (d *Desktop) SaveProxySettings(settings proxySettings) (proxySettingsState, error) {
+	d.mu.Lock()
+	proxy := d.proxy
+	d.mu.Unlock()
+	if proxy == nil {
+		return proxySettingsState{}, fmt.Errorf("代理设置不可用")
+	}
+	return proxy.save(settings)
+}
+
+func (d *Desktop) CheckProxy(settings proxySettings) (proxyCheckResult, error) {
+	d.mu.Lock()
+	proxy := d.proxy
+	binary := d.binary
+	d.mu.Unlock()
+	if proxy == nil {
+		return proxyCheckResult{}, fmt.Errorf("代理设置不可用")
+	}
+	return proxy.check(settings, binary), nil
+}
+
+func (d *Desktop) Restart() {
+	mygo.App.Relaunch()
+}
+
+func (d *Desktop) CommandLine() (commandLineStatus, error) {
+	d.mu.Lock()
+	packaged := d.packaged
+	cli := d.cli
+	d.mu.Unlock()
+	return readCommandLineStatus(packaged, macCommandLink, cli)
+}
+
+func (d *Desktop) SetCommandLine(installed bool) (commandLineStatus, error) {
+	d.mu.Lock()
+	packaged := d.packaged
+	cli := d.cli
+	d.mu.Unlock()
+	return setCommandLineInstalled(packaged, macCommandLink, cli, installed)
+}
+
+func (d *Desktop) TakeLinks() []neoReadLinkTarget {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.linksClaimed = true
+	links := d.pendingLinks
+	d.pendingLinks = nil
+	if links == nil {
+		return []neoReadLinkTarget{}
+	}
+	return links
+}
+
+func (d *Desktop) queueLink(target neoReadLinkTarget) {
+	d.mu.Lock()
+	window := d.window
+	claimed := d.linksClaimed
+	if !claimed || window == nil {
+		d.pendingLinks = append(d.pendingLinks, target)
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Unlock()
+	_ = openLinkEvent.Emit(window, target)
+	window.Show()
+	window.Focus()
+}
+
+func (d *Desktop) RecordDiagnostic(event map[string]any) {
+	d.mu.Lock()
+	logs := d.diagnostics
+	d.mu.Unlock()
+	if logs == nil {
+		return
+	}
+	name, _ := event["event"].(string)
+	detail, _ := event["detail"].(string)
+	if name == "" {
+		return
+	}
+	logs.record(name, detail)
+}
+
+func (d *Desktop) DiagnosticSettings(settings map[string]any) {
+	d.RecordDiagnostic(map[string]any{"event": "diagnostics.settings", "detail": fmt.Sprint(settings["enabled"])})
+}
+
+func (d *Desktop) ExportDiagnostics() (bool, error) {
+	d.mu.Lock()
+	logs := d.diagnostics
+	window := d.window
+	library := d.library
+	serverLogs := d.logs
+	d.mu.Unlock()
+	if logs == nil {
+		return false, fmt.Errorf("无法导出诊断包")
+	}
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:      window,
+		Title:       "导出诊断包",
+		DefaultPath: "NeoRead-diagnostics.zip",
+		Filters:     []mygo.FileFilter{{Name: "诊断包", Extensions: []string{"zip"}}},
+	})
+	if err != nil || path == "" {
+		return false, err
+	}
+	logs.record("diagnostics.export_start", "")
+	if err := logs.exportZip(path, library, serverLogs); err != nil {
+		logs.record("diagnostics.export_failed", err.Error())
+		return false, fmt.Errorf("无法导出诊断包")
+	}
+	logs.record("diagnostics.export_finish", "")
+	mygo.Shell.ShowItemInFolder(path)
+	return true, nil
 }
 
 func (d *Desktop) importOpened(paths []string) {

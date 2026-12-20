@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ var (
 	flushEvent          = mygo.NewEvent[struct{}]("neoread:flush")
 	openFilesEvent      = mygo.NewEvent[openedFiles]("neoread:open-files")
 	libraryChangedEvent = mygo.NewEvent[struct{}]("neoread:library-changed")
+	openLinkEvent       = mygo.NewEvent[neoReadLinkTarget]("neoread:open-link")
 )
 
 type appState struct {
@@ -49,6 +51,14 @@ func main() {
 		return
 	}
 	mygo.Bind(state.desktop)
+	mygo.App.OnOpenURL(func(raw string) {
+		target := parseNeoReadLink(raw)
+		if target == nil {
+			return
+		}
+		state.desktop.queueLink(*target)
+		go state.openMainWindow()
+	})
 	mygo.App.OnOpenFile(func(path string) {
 		state.mu.Lock()
 		state.pending = append(state.pending, path)
@@ -127,9 +137,20 @@ func (s *appState) start() error {
 	if err != nil {
 		return err
 	}
+	proxy, err := openProxyService(userData)
+	if err != nil {
+		return err
+	}
+	paths.proxyEnv = proxy.env
+	diagnostics := newDiagnosticLogs(filepath.Join(userData, "logs"))
+	diagnostics.record("desktop.start", "")
 	s.mu.Lock()
 	s.paths = paths
 	s.mu.Unlock()
+	s.desktop.mu.Lock()
+	s.desktop.proxy = proxy
+	s.desktop.diagnostics = diagnostics
+	s.desktop.mu.Unlock()
 
 	if paths.libraryWarn != "" {
 		recovery, err := startLibraryRecoveryServer(paths.web)
@@ -147,6 +168,19 @@ func (s *appState) start() error {
 
 	server, err := startServer(paths)
 	if err != nil {
+		return err
+	}
+	network := map[string]any{}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		if value := proxy.env[key]; value != "" {
+			network[key] = value
+		} else {
+			network[key] = nil
+		}
+	}
+	if err := server.postJSON("/api/desktop-runtime/network", network); err != nil {
+		diagnostics.record("startup.network_delivery_failed", err.Error())
+		_ = server.stop()
 		return err
 	}
 	preload, err := preloadScript(startupAppearance{})
