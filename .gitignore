@@ -21,9 +21,13 @@ apps/desktop/staging/
 apps/processor/models/
 apps/processor/pdfium/
 release/
-.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/mygo-skills/
 /.agents/skills/*
 !/.agents/skills/release/
 /.agents/skills/release/*
 !/.agents/skills/release/SKILL.md
+!/.agents/skills/mygo-skills/
 docs/MAKE.epub
