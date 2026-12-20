@@ -22,7 +22,7 @@ export function DiagnosticExport() {
     }
   };
   return (
-    <div className="space-y-2 [-webkit-app-region:no-drag]">
+    <div className="space-y-2 [-webkit-app-region:no-drag] [--app-region:no-drag]">
       <Button variant="outline" disabled={busy} onClick={exportAll}>
         {busy ? (
           <LoaderCircle className="animate-spin motion-reduce:animate-none" />

@@ -6,6 +6,7 @@
   z-index: 2147483000;
   pointer-events: none;
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 .dark .tour {
   --tour-shade: rgb(0 0 0 / 0.58);

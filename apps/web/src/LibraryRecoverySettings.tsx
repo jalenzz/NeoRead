@@ -47,7 +47,12 @@ export function LibraryRecoverySettings() {
     <main className="h-screen bg-background text-foreground">
       <div
         className="h-14"
-        style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+        style={
+          {
+            WebkitAppRegion: "drag",
+            "--app-region": "drag",
+          } as React.CSSProperties
+        }
       />
       <Dialog open onOpenChange={(_, details) => details.cancel()}>
         <DialogContent

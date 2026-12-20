@@ -15,6 +15,7 @@
   gap: 4px;
   padding: 0;
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
   flex: none;
   overflow-x: auto;
   overflow-y: hidden;
@@ -48,6 +49,7 @@
   z-index: 5;
   cursor: col-resize;
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 .translation-divider[hidden] {
   display: none;
@@ -256,6 +258,7 @@
   gap: 8px;
   pointer-events: none;
   -webkit-app-region: no-drag;
+  --app-region: no-drag;
 }
 .pdf-reading-controls > * {
   pointer-events: auto;

@@ -57,7 +57,7 @@ type appState struct {
 	recovery         bool
 	citation         *citationService
 	diagnostics      *diagnosticLogs
-	startup          *mygo.Window
+	startup          *startupWindow
 	window           *mygo.Window
 	paths            runtimePaths
 	pageReady        bool
@@ -163,6 +163,10 @@ func (s *appState) activeHooks() lifecycleHooks {
 		isDarwin: runtime.GOOS == "darwin",
 	}
 }
+
+// mainTitleBarHeight centers the traffic lights in the sidebar header; the
+// renderer reads their room from MyGo's --mygo-titlebar-* variables.
+const mainTitleBarHeight = 42
 
 func allowPagePermission(req mygo.PermissionRequest, allowedOrigin string) bool {
 	if allowedOrigin == "" || req.Origin != allowedOrigin || len(req.Permissions) == 0 {
@@ -383,7 +387,7 @@ func (s *appState) start() error {
 		}
 		shouldMigrate := detection == "none"
 		if detection == "required" || detection == "resume" {
-			confirmed := confirmReaderMigrationDialog(startup, detection == "resume")
+			confirmed := confirmReaderMigrationDialog(startup.Window, detection == "resume")
 			if confirmed {
 				diagnostics.record("migration.confirmed", "")
 			} else {
@@ -412,6 +416,7 @@ func (s *appState) start() error {
 				cancel()
 				return nil
 			}
+			startup.setCaption("正在迁移旧版 Reader 数据…")
 			result, err := migrateReaderData(ctx, paths.appData, paths.userData, diagnostics)
 			cancel()
 			s.mu.Lock()
@@ -459,6 +464,7 @@ func (s *appState) start() error {
 	}
 
 	runtimeenv.Default = runtimeenv.New(true)
+	startup.setCaption("正在打开书库…")
 	server, err := startServer(paths, diagnostics, recorder)
 	if err != nil {
 		return err
@@ -636,8 +642,8 @@ func (s *appState) openMainWindow() error {
 		MinWidth:       1000,
 		MinHeight:      660,
 		Hidden:         true,
-		TitleBarStyle:        mygo.TitleBarHidden,
-		TrafficLightPosition: &mygo.Point{X: 20, Y: 14},
+		TitleBarStyle:  mygo.TitleBarHidden,
+		TitleBarHeight: mainTitleBarHeight,
 		BackgroundColor: windowBackground(appearance.Appearance, appearancePalettes{
 			PDFDarkContrast:    appearance.PDFDarkContrast,
 			SystemLightMode:    appearance.SystemLightMode,
