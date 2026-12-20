@@ -10,6 +10,8 @@ coverage/
 AGENTS.local.md
 apps/web/public/pdf-assets/
 
+apps/macos/.mygo/
+apps/macos/build/
 apps/desktop/staging/
 apps/processor/models/
 apps/processor/pdfium/

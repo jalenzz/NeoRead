@@ -1,0 +1,66 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestFindRepoRootWalksParents(t *testing.T) {
+	root := t.TempDir()
+	server := filepath.Join(root, "apps", "server", "cmd", "neoread-server")
+	if err := os.MkdirAll(server, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(server, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "apps", "macos", ".mygo")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findRepoRoot(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != root {
+		t.Fatalf("got %s want %s", got, root)
+	}
+}
+
+func TestParseReadyLine(t *testing.T) {
+	ready, err := parseReadyLine(`{"url":"http://127.0.0.1:9","token":"abc"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready.URL != "http://127.0.0.1:9" || ready.Token != "abc" {
+		t.Fatalf("%+v", ready)
+	}
+	if _, err := parseReadyLine(`{"url":""}`); err == nil {
+		t.Fatal("expected invalid ready line")
+	}
+}
+
+func TestAcceptedImport(t *testing.T) {
+	if !acceptedImport("Paper.PDF", "papers") || acceptedImport("book.epub", "papers") {
+		t.Fatal("papers should accept only pdf")
+	}
+	if !acceptedImport("book.epub", "books") || !acceptedImport("notes.pdf", "books") {
+		t.Fatal("books should accept epub and pdf")
+	}
+}
+
+func TestWindowBackground(t *testing.T) {
+	if got := windowBackground("light", appearancePalettes{}, false); got != "#ffffff" {
+		t.Fatal(got)
+	}
+	if got := windowBackground("sepia", appearancePalettes{}, false); got != "#eeede7" {
+		t.Fatal(got)
+	}
+	if got := windowBackground("dark", appearancePalettes{PDFDarkContrast: "high"}, true); got != "#171717" {
+		t.Fatal(got)
+	}
+	if got := windowBackground("system", appearancePalettes{}, true); got != "#211e21" {
+		t.Fatal(got)
+	}
+}
