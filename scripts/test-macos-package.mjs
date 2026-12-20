@@ -1,0 +1,141 @@
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { copyFile, lstat, readdir, readFile, rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const app = join(root, "apps/macos/dist/darwin-arm64/NeoRead.app");
+const resources = join(app, "Contents/Resources");
+const processor = join(resources, "processor");
+const serverInfo = join(homedir(), "Library/Application Support/NeoRead/library/server.json");
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+assert(existsSync(join(app, "Contents/MacOS/NeoRead")), "缺少打包后的 NeoRead.app");
+assert(existsSync(join(processor, "main.mjs")), "打包后的处理器入口缺失");
+assert(!existsSync(join(processor, "dist")), "打包后仍保留重复的 processor/dist");
+assert(existsSync(join(processor, "models")), "打包后缺少版面模型");
+assert(existsSync(join(processor, "pdfium")), "打包后缺少 PDFium");
+assert(existsSync(join(resources, "bin/node")), "打包后缺少内置 Node");
+assert(existsSync(join(resources, "web/index.html")), "打包后缺少阅读器页面");
+
+const onnxRoot = join(processor, "node_modules/onnxruntime-node/bin/napi-v6");
+const platforms = await readdir(onnxRoot);
+assert(platforms.length === 1 && platforms[0] === "darwin", "ONNX 仍包含其他平台: " + platforms.join(","));
+const arches = await readdir(join(onnxRoot, "darwin"));
+assert(arches.length === 1 && arches[0] === process.arch, "ONNX 仍包含其他架构: " + arches.join(","));
+const nativeDir = join(onnxRoot, "darwin", process.arch);
+for (const name of await readdir(nativeDir)) {
+  if (/^libonnxruntime\.\d+\.\d+\.\d+\.dylib$/.test(name)) {
+    const info = await lstat(join(nativeDir, name));
+    assert(info.isSymbolicLink(), "重复的 ONNX 动态库没有去重");
+  }
+}
+
+const smokeFile = join(processor, "smoke.mjs");
+await copyFile(join(root, "scripts/processor-smoke.mjs"), smokeFile);
+const smoke = spawnSync(join(resources, "bin/node"), [smokeFile], {
+  cwd: processor,
+  encoding: "utf8",
+  timeout: 120000,
+});
+await rm(smokeFile, { force: true });
+if (smoke.status !== 0) {
+  throw new Error("打包后的处理器无法离线处理 PDF: " + (smoke.stderr || smoke.stdout));
+}
+
+async function waitFor(label, check, timeoutMs = 20000) {
+  const start = Date.now();
+  let last;
+  while (Date.now() - start < timeoutMs) {
+    try {
+      last = await check();
+      if (last) return last;
+    } catch (error) {
+      last = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`${label} 超时: ${typeof last === "string" ? last : JSON.stringify(last)}`);
+}
+
+async function api(base, token, method, path, body, contentType) {
+  const headers = { Authorization: "Bearer " + token };
+  if (contentType) headers["Content-Type"] = contentType;
+  const response = await fetch(base + path, { method, headers, body });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${method} ${path} ${response.status} ${text}`);
+  return text ? JSON.parse(text) : null;
+}
+
+async function upload(base, token, filename, library) {
+  const bytes = await readFile(join(resources, "web/samples", filename));
+  const body = new FormData();
+  body.append("file", new Blob([bytes]), filename);
+  body.append("library", library);
+  const response = await fetch(base + "/api/documents", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token },
+    body,
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`导入 ${filename} 失败 ${response.status} ${text}`);
+  return JSON.parse(text);
+}
+
+const child = spawn(join(app, "Contents/MacOS/NeoRead"), [], {
+  env: process.env,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let output = "";
+child.stdout.on("data", (chunk) => {
+  output += chunk;
+});
+child.stderr.on("data", (chunk) => {
+  output += chunk;
+});
+
+try {
+  await waitFor("packaged server", () => output.includes("server.ready") && existsSync(serverInfo), 60000);
+  const info = JSON.parse(await readFile(serverInfo, "utf8"));
+  const pdf = await upload(info.url, info.token, "reading-notes.pdf", "papers");
+  const epub = await upload(info.url, info.token, "the-art-of-reading.epub", "books");
+  const pdfText = await waitFor("PDF text", async () => {
+    const text = await api(info.url, info.token, "GET", `/api/documents/${pdf.id}/text`);
+    return text.parsed && text.blocks?.length ? text : null;
+  }, 60000);
+  const epubText = await waitFor("EPUB text", async () => {
+    const text = await api(info.url, info.token, "GET", `/api/documents/${epub.id}/text`);
+    return text.parsed && text.blocks?.length ? text : null;
+  }, 30000);
+  const pdfSample = pdfText.blocks.map((block) => block.text).join(" ");
+  const epubSample = epubText.blocks.map((block) => block.text).join(" ");
+  assert(pdfSample.trim(), "打包应用 PDF 没有可读文本");
+  assert(epubSample.includes("从问题开始") || epubSample.trim(), "打包应用 EPUB 没有可读章节");
+  console.log(
+    JSON.stringify(
+      {
+        pdf: { id: pdf.id, blocks: pdfText.blocks.length, text: pdfSample.slice(0, 80) },
+        epub: { id: epub.id, blocks: epubText.blocks.length, text: epubSample.slice(0, 80) },
+      },
+      null,
+      2,
+    ),
+  );
+} catch (error) {
+  console.error(output.slice(-4000));
+  throw error;
+} finally {
+  if (child.exitCode === null) {
+    child.kill("SIGTERM");
+    const stopped = await Promise.race([
+      new Promise((resolve) => child.once("exit", () => resolve(true))),
+      new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
+    ]);
+    if (!stopped && child.exitCode === null) child.kill("SIGKILL");
+  }
+}

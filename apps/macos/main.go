@@ -1,251 +1,481 @@
 package main
 
 import (
-	"bufio"
-	"crypto/rand"
-	"encoding/hex"
+	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
+	"log/slog"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 )
 
-func attachFrontend() {
+//go:embed preload.js
+var preloadJS string
+
+var (
+	flushEvent          = mygo.NewEvent[struct{}]("neoread:flush")
+	openFilesEvent      = mygo.NewEvent[openedFiles]("neoread:open-files")
+	libraryChangedEvent = mygo.NewEvent[struct{}]("neoread:library-changed")
+	openLinkEvent       = mygo.NewEvent[neoReadLinkTarget]("neoread:open-link")
+)
+
+type appState struct {
+	mu       sync.Mutex
+	desktop  *Desktop
+	server   *localServer
+	recovery *recoveryServer
+	citation *citationService
+	startup  *mygo.Window
+	window   *mygo.Window
+	paths    runtimePaths
+	pageURL  string
+	token    string
+	opening  bool
+	closing  bool
+	flushed  bool
+	quitting bool
+	pending  []string
+}
+
+var state = &appState{desktop: newDesktop()}
+
+func hostedPageOrigin() string {
+	if dev := os.Getenv("MYGO_DEV_URL"); dev != "" {
+		return originOf(dev)
+	}
+	return "mygo://localhost"
+}
+
+func attachFrontend(web string) {
 	if os.Getenv("MYGO_DEV_URL") != "" {
 		return
 	}
-	root, err := repoRoot()
-	if err != nil {
+	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
 		return
 	}
-	dist := filepath.Join(root, "apps/web/dist")
-	if _, err := os.Stat(filepath.Join(dist, "index.html")); err != nil {
-		return
-	}
-	mygo.SetFrontend(os.DirFS(dist))
-}
-
-type readyMessage struct {
-	URL   string `json:"url"`
-	Token string `json:"token"`
-}
-
-type hostSession struct {
-	cmd   *exec.Cmd
-	stdin io.Closer
-	url   string
-	token string
+	mygo.SetFrontend(os.DirFS(web))
 }
 
 func main() {
-	mygo.App.SetName("NeoRead")
-	attachFrontend()
-	session, err := startServer()
-	if err != nil {
-		log.Fatal(err)
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
 	}
-	defer session.stop()
-
+	mygo.Bind(state.desktop)
+	mygo.App.OnOpenURL(func(raw string) {
+		target := parseNeoReadLink(raw)
+		if target == nil {
+			return
+		}
+		state.desktop.queueLink(*target)
+		go state.openMainWindow()
+	})
+	mygo.App.OnOpenFile(func(path string) {
+		state.mu.Lock()
+		state.pending = append(state.pending, path)
+		ready := state.server != nil
+		state.mu.Unlock()
+		if ready {
+			go state.flushOpened()
+		}
+	})
+	mygo.App.OnWindowAllClosed(func() {
+		if runtime.GOOS != "darwin" {
+			mygo.App.Quit()
+		}
+	})
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if !hasVisibleWindows {
+			go state.openMainWindow()
+		}
+	})
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		state.mu.Lock()
+		win := state.window
+		flushed := state.flushed
+		state.quitting = true
+		state.mu.Unlock()
+		if win != nil && !flushed {
+			e.PreventDefault()
+			win.Close()
+		}
+	})
+	mygo.App.OnQuit(func() {
+		state.shutdown()
+	})
 	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:  "NeoRead",
-			URL:    "/",
-			Width:  1280,
-			Height: 840,
-			Page: mygo.PageOptions{
-				PreloadScript: preloadScript(session.token, session.url),
-			},
-		})
-		win.OnClose(func(*mygo.CloseEvent) { session.stop() })
+		if os.Getenv("MYGO_GENERATE") != "" {
+			return
+		}
+		go func() {
+			if err := state.start(); err != nil {
+				slog.Error("desktop.start_failed", "error", err.Error())
+				_, _ = mygo.Dialog.Message(mygo.MessageOptions{
+					Type:    mygo.MessageError,
+					Message: "无法打开 NeoRead",
+					Detail:  err.Error(),
+				})
+				mygo.App.Quit()
+			}
+		}()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func preloadScript(token, apiBase string) string {
-	payload, _ := json.Marshal(map[string]string{
-		"token":   token,
-		"apiBase": apiBase,
+func (s *appState) start() error {
+	s.mu.Lock()
+	s.startup = openStartupWindow(func() {
+		s.mu.Lock()
+		quitting := s.quitting
+		s.mu.Unlock()
+		if !quitting {
+			mygo.App.Quit()
+		}
 	})
-	return "window.neoreadHost = " + string(payload) + ";"
+	s.mu.Unlock()
+
+	userData, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return err
+	}
+	logs, err := mygo.App.Path(mygo.PathLogs)
+	if err != nil {
+		return err
+	}
+	paths, err := resolveRuntime(userData, logs)
+	if err != nil {
+		return err
+	}
+	attachFrontend(paths.web)
+	proxy, err := openProxyService(userData)
+	if err != nil {
+		return err
+	}
+	paths.proxyEnv = proxy.env
+	diagnostics := newDiagnosticLogs(filepath.Join(userData, "logs"))
+	diagnostics.record("desktop.start", "")
+	s.mu.Lock()
+	s.paths = paths
+	s.mu.Unlock()
+	s.desktop.mu.Lock()
+	s.desktop.proxy = proxy
+	s.desktop.diagnostics = diagnostics
+	s.desktop.mu.Unlock()
+
+	if paths.libraryWarn != "" {
+		recovery, err := startLibraryRecoveryServer(paths.web)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.recovery = recovery
+		s.pageURL = recovery.url
+		s.token = ""
+		s.mu.Unlock()
+		s.desktop.configure(paths, nil)
+		return s.openMainWindow()
+	}
+
+	server, err := startServer(paths)
+	if err != nil {
+		return err
+	}
+	network := map[string]any{}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		if value := proxy.env[key]; value != "" {
+			network[key] = value
+		} else {
+			network[key] = nil
+		}
+	}
+	if err := server.postJSON("/api/desktop-runtime/network", network); err != nil {
+		diagnostics.record("startup.network_delivery_failed", err.Error())
+		_ = server.stop()
+		return err
+	}
+	preload, err := preloadScript(startupAppearance{}, server.token, server.url)
+	if err != nil {
+		_ = server.stop()
+		return err
+	}
+	citation := startCitationService(server.url, server.token, preload)
+	s.mu.Lock()
+	s.server = server
+	s.citation = citation
+	s.pageURL = server.url
+	s.token = server.token
+	pending := append([]string{}, s.pending...)
+	s.pending = nil
+	s.mu.Unlock()
+	s.desktop.configure(paths, citation)
+	go s.watchServer(server)
+	if err := s.openMainWindow(); err != nil {
+		_ = server.stop()
+		return err
+	}
+	if len(pending) > 0 {
+		s.mu.Lock()
+		s.pending = append(s.pending, pending...)
+		s.mu.Unlock()
+		s.flushOpened()
+	}
+	return nil
 }
 
-func startServer() (*hostSession, error) {
-	root, err := repoRoot()
-	if err != nil {
-		return nil, err
+func (s *appState) shutdown() {
+	s.mu.Lock()
+	citation := s.citation
+	server := s.server
+	recovery := s.recovery
+	s.citation = nil
+	s.server = nil
+	s.recovery = nil
+	s.mu.Unlock()
+	if citation != nil {
+		citation.stop()
 	}
-	server := firstExisting(
-		os.Getenv("NEOREAD_SERVER"),
-		filepath.Join(root, "apps/desktop/bin", serverBinaryName()),
-	)
-	if server == "" {
-		return nil, fmt.Errorf("找不到 neoread-server，请先构建本地服务")
+	if server != nil {
+		_ = server.stop()
 	}
-	node := firstExisting(os.Getenv("NEOREAD_NODE"), lookPath("node"))
-	if node == "" {
-		return nil, fmt.Errorf("找不到 Node.js")
-	}
-	token, err := randomToken()
-	if err != nil {
-		return nil, err
-	}
-	data := os.Getenv("NEOREAD_DATA")
-	if data == "" {
-		config, configErr := os.UserConfigDir()
-		if configErr != nil {
-			return nil, configErr
-		}
-		data = filepath.Join(config, "NeoRead", "library")
-	}
-	if err := os.MkdirAll(data, 0o700); err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(server,
-		"--port", "0",
-		"--data", data,
-		"--shutdown-on-stdin",
-		"--connector=false",
-	)
-	cmd.Env = append(os.Environ(),
-		"NEOREAD_TOKEN="+token,
-		"NEOREAD_NODE="+node,
-		"NEOREAD_AGENT="+filepath.Join(root, "apps/agent/dist/main.mjs"),
-		"NEOREAD_PROCESSOR="+filepath.Join(root, "apps/processor/dist/main.mjs"),
-	)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	ready := make(chan readyMessage, 1)
-	fail := make(chan error, 1)
-	go func() {
-		line, readErr := bufio.NewReader(stdout).ReadString('\n')
-		if readErr != nil {
-			fail <- readErr
-			return
-		}
-		var message readyMessage
-		if json.Unmarshal([]byte(line), &message) != nil || message.URL == "" {
-			fail <- fmt.Errorf("本地服务返回了无效启动信息")
-			return
-		}
-		if message.Token != "" {
-			token = message.Token
-		}
-		ready <- message
-	}()
-	select {
-	case message := <-ready:
-		log.Printf("server.ready url=%s", message.URL)
-		return &hostSession{cmd: cmd, stdin: stdin, url: message.URL, token: token}, nil
-	case err := <-fail:
-		_ = cmd.Process.Kill()
-		return nil, err
-	case <-time.After(20 * time.Second):
-		_ = cmd.Process.Kill()
-		return nil, fmt.Errorf("本地服务启动超时")
+	if recovery != nil {
+		recovery.stop()
 	}
 }
 
-func (s *hostSession) stop() {
-	if s == nil || s.cmd == nil || s.cmd.Process == nil {
+func (s *appState) watchServer(server *localServer) {
+	err := server.wait()
+	s.mu.Lock()
+	current := s.server == server
+	quitting := s.quitting
+	s.mu.Unlock()
+	if !current || quitting {
 		return
 	}
-	if s.stdin != nil {
-		_ = s.stdin.Close()
-		s.stdin = nil
+	slog.Error("server.exited", "error", fmt.Sprint(err))
+	_, _ = mygo.Dialog.Message(mygo.MessageOptions{
+		Type:    mygo.MessageError,
+		Message: "NeoRead 本地服务已停止",
+		Detail:  "已保存的文档和笔记仍保留在本地。请重新打开 NeoRead。",
+	})
+	mygo.App.Quit()
+}
+
+func (s *appState) openMainWindow() error {
+	s.mu.Lock()
+	if s.window != nil || s.opening || s.pageURL == "" {
+		s.mu.Unlock()
+		return nil
 	}
-	done := make(chan struct{})
-	go func() {
-		_ = s.cmd.Wait()
-		close(done)
+	s.opening = true
+	s.flushed = false
+	s.closing = false
+	pageURL := s.pageURL
+	token := s.token
+	recovery := s.recovery != nil
+	server := s.server
+	paths := s.paths
+	startup := s.startup
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.opening = false
+		s.mu.Unlock()
 	}()
+
+	settings := map[string]any{}
+	if server != nil {
+		_ = server.getJSON("/api/settings?startup=1", &settings)
+	}
+	appearance := appearanceOnly(settings)
+	mygo.Theme.SetSource(themeSource(appearance.Appearance))
+	preload, err := preloadScript(appearance, token, pageURL)
+	if err != nil {
+		return err
+	}
+	origin := originOf(pageURL)
+	target := pageURL + "/"
+	if recovery {
+		target += "?libraryRecovery=1"
+	} else {
+		origin = hostedPageOrigin()
+		target = "/"
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:                "NeoRead",
+		URL:                  target,
+		Width:                1440,
+		Height:               940,
+		MinWidth:             1000,
+		MinHeight:            660,
+		Hidden:               true,
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TrafficLightPosition: &mygo.Point{X: 20, Y: 14},
+		BackgroundColor: windowBackground(appearance.Appearance, appearancePalettes{
+			PDFDarkContrast:    appearance.PDFDarkContrast,
+			SystemLightMode:    appearance.SystemLightMode,
+			SystemDarkContrast: appearance.SystemDarkContrast,
+		}, mygo.Theme.IsDark()),
+		Page: mygo.PageOptions{
+			PreloadScript:  preload,
+			TrustedOrigins: []string{origin},
+		},
+	})
+	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions {
+		return nil
+	})
+	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+		parsed, err := url.Parse(e.URL)
+		if err != nil || parsed.Scheme+"://"+parsed.Host != origin {
+			e.PreventDefault()
+		}
+	})
+	win.OnReadyToShow(func() {
+		if startup != nil {
+			startup.Destroy()
+		}
+		s.mu.Lock()
+		s.startup = nil
+		s.mu.Unlock()
+		win.Show()
+	})
+	win.OnClose(func(e *mygo.CloseEvent) {
+		s.handleClose(e)
+	})
+	win.OnClosed(func() {
+		s.mu.Lock()
+		if s.window == win {
+			s.window = nil
+			s.desktop.attach(s.server, nil, s.paths.library, s.paths.userData)
+		}
+		s.mu.Unlock()
+	})
+	s.mu.Lock()
+	s.window = win
+	s.desktop.attach(server, win, paths.library, paths.userData)
+	s.mu.Unlock()
+	return nil
+}
+
+func preloadScript(appearance startupAppearance, token, apiBase string) (string, error) {
+	payload, err := json.Marshal(appearance)
+	if err != nil {
+		return "", err
+	}
+	host, err := json.Marshal(map[string]string{"token": token, "apiBase": apiBase})
+	if err != nil {
+		return "", err
+	}
+	return "window.__NEOREAD_STARTUP_APPEARANCE__=" + string(payload) + ";\nwindow.neoreadHost = " + string(host) + ";\n" + preloadJS, nil
+}
+
+func (s *appState) handleClose(e *mygo.CloseEvent) {
+	s.mu.Lock()
+	if s.flushed {
+		s.mu.Unlock()
+		return
+	}
+	if s.closing {
+		e.PreventDefault()
+		s.mu.Unlock()
+		return
+	}
+	s.closing = true
+	win := s.window
+	recovery := s.recovery != nil
+	s.mu.Unlock()
+	e.PreventDefault()
+	if recovery {
+		s.mu.Lock()
+		s.flushed = true
+		s.closing = false
+		quitting := e.Quitting
+		s.mu.Unlock()
+		if win != nil {
+			win.Destroy()
+		}
+		if quitting || runtime.GOOS != "darwin" {
+			mygo.App.Quit()
+		}
+		return
+	}
+	if win != nil && !e.Quitting {
+		win.Hide()
+	}
+	go s.finishClose(win, e.Quitting)
+}
+
+func (s *appState) finishClose(win *mygo.Window, quitting bool) {
+	wait := s.desktop.beginFlush()
+	if win != nil {
+		_ = flushEvent.Emit(win, struct{}{})
+	}
+	var result flushResult
 	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = s.cmd.Process.Kill()
+	case result = <-wait:
+	case <-time.After(10 * time.Second):
+		result.error = "保存超时，请重试。"
 	}
-	s.cmd = nil
-}
-
-func repoRoot() (string, error) {
-	if root := os.Getenv("NEOREAD_ROOT"); root != "" {
-		return root, nil
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	if root := findRepoRoot(wd); root != "" {
-		return root, nil
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	if root := findRepoRoot(filepath.Dir(exe)); root != "" {
-		return root, nil
-	}
-	return "", fmt.Errorf("找不到 NeoRead 仓库根目录")
-}
-
-func findRepoRoot(start string) string {
-	for dir := start; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "apps/server/go.mod")); err == nil {
-			return dir
+	s.desktop.endFlush()
+	if result.error != "" {
+		if win != nil {
+			win.Show()
+		}
+		answer, _ := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:  win,
+			Type:    mygo.MessageWarning,
+			Message: "阅读数据尚未保存",
+			Detail:  result.error,
+			Buttons: []string{"返回阅读", "仍然退出"},
+		})
+		if answer.Button == 0 {
+			s.mu.Lock()
+			s.closing = false
+			s.quitting = false
+			s.mu.Unlock()
+			return
 		}
 	}
-	return ""
+	if result.noteSaveDiscarded {
+		_, _ = mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:  win,
+			Type:    mygo.MessageWarning,
+			Message: "论文笔记保存失败",
+			Detail:  "本次未保存的修改已丢弃。",
+			Buttons: []string{"知道了"},
+		})
+	}
+	s.mu.Lock()
+	s.flushed = true
+	s.closing = false
+	if quitting {
+		s.quitting = true
+	}
+	s.mu.Unlock()
+	if win != nil {
+		win.Destroy()
+	}
+	if quitting {
+		mygo.App.Quit()
+	}
 }
 
-func firstExisting(paths ...string) string {
-	for _, path := range paths {
-		if path == "" {
-			continue
-		}
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-	}
-	return ""
+func (s *appState) flushOpened() {
+	time.Sleep(100 * time.Millisecond)
+	s.mu.Lock()
+	paths := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	s.desktop.importOpened(paths)
 }
 
-func lookPath(name string) string {
-	path, err := exec.LookPath(name)
-	if err != nil {
-		return ""
-	}
-	return path
-}
-
-func serverBinaryName() string {
-	if runtime.GOOS == "windows" {
-		return "neoread-server.exe"
-	}
-	return "neoread-server"
-}
-
-func randomToken() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(buf), nil
+func init() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 }

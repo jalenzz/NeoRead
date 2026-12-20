@@ -1,11 +1,20 @@
 {
   "name": "NeoRead",
-  "slug": "neoread-macos",
-  "identifier": "app.neoread.macos",
+  "slug": "neoread",
+  "identifier": "io.github.cynicalight.neoread",
   "version": "0.14.1",
-  "devUrl": "http://127.0.0.1:5173",
-  "devCommand": "node ../../scripts/mygo-macos-dev.mjs",
-  "buildCommand": "node ../../scripts/mygo-macos-build-web.mjs",
+  "urlSchemes": ["neoread"],
   "frontendDist": "../web/dist",
-  "out": "build"
+  "fileAssociations": [
+    {
+      "ext": ["pdf"],
+      "name": "PDF Document",
+      "mimeType": "application/pdf"
+    },
+    {
+      "ext": ["epub"],
+      "name": "EPUB Document",
+      "mimeType": "application/epub+zip"
+    }
+  ]
 }
