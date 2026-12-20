@@ -303,7 +303,7 @@ func TestAuthBoundaries(t *testing.T) {
 	for _, test := range []struct {
 		name, host, origin, token string
 		want                      int
-	}{{"missing token", "127.0.0.1:17840", "", "", 401}, {"foreign origin", "127.0.0.1:17840", "https://evil.example", "test-secret", 403}, {"rebinding", "evil.example:17840", "", "test-secret", 403}, {"valid", "127.0.0.1:17840", "http://127.0.0.1:17840", "test-secret", 200}} {
+	}{{"missing token", "127.0.0.1:17840", "", "", 401}, {"foreign origin", "127.0.0.1:17840", "https://evil.example", "test-secret", 403}, {"rebinding", "evil.example:17840", "", "test-secret", 403}, {"valid", "127.0.0.1:17840", "http://127.0.0.1:17840", "test-secret", 200}, {"mygo origin", "127.0.0.1:17840", "mygo://localhost", "test-secret", 200}, {"vite origin", "127.0.0.1:17840", "http://127.0.0.1:5173", "test-secret", 200}} {
 		t.Run(test.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "http://"+test.host+"/api/documents", nil)
 			r.Header.Set("Authorization", "Bearer "+test.token)
@@ -313,8 +313,25 @@ func TestAuthBoundaries(t *testing.T) {
 			if w.Code != test.want {
 				t.Fatal(w.Code)
 			}
+			if test.origin == "mygo://localhost" && w.Header().Get("Access-Control-Allow-Origin") != "mygo://localhost" {
+				t.Fatal(w.Header().Get("Access-Control-Allow-Origin"))
+			}
 		})
 	}
+	t.Run("mygo preflight", func(t *testing.T) {
+		r := httptest.NewRequest("OPTIONS", "http://127.0.0.1:17840/api/documents", nil)
+		r.Header.Set("Origin", "mygo://localhost")
+		r.Header.Set("Access-Control-Request-Method", "GET")
+		r.Header.Set("Access-Control-Request-Headers", "authorization")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != 204 {
+			t.Fatal(w.Code)
+		}
+		if w.Header().Get("Access-Control-Allow-Origin") != "mygo://localhost" {
+			t.Fatal(w.Header().Get("Access-Control-Allow-Origin"))
+		}
+	})
 }
 func TestRejectInvalidImports(t *testing.T) {
 	s := testServer(t)
