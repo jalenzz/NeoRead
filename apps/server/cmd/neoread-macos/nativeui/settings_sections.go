@@ -224,11 +224,15 @@ func renderSettingsTranslation(app *AppStore) {
 		})
 
 		settingsRow("联网检索提供方", "选择用于论文检索增强的搜索引擎", func() {
-			ui.SelectNamed(webSearchProvider, []string{"", "keenable", "deepseek", "tavily", "brave", "exa"}, func(v string) string {
-				if v == "" {
+			ui.SelectNamed(webSearchProvider, []string{"", "keenable", "deepseek"}, func(v string) string {
+				switch v {
+				case "keenable":
+					return "Keenable"
+				case "deepseek":
+					return "DeepSeek"
+				default:
 					return "关闭"
 				}
-				return strings.ToUpper(v[:1]) + v[1:]
 			}).Label("联网检索提供方")
 		})
 
@@ -704,10 +708,32 @@ func renderSettingsConnections(app *AppStore) {
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("自定义 API 连接").Style(styleSubtitle)
 			settingsRow("默认主通道", "用于文档翻译、概览与分类的模型提供方", func() {
-				ui.Select(primarySig, []string{"api", "anthropic", "openai-codex", "google-gemini-cli"}).Label("主模型通道")
+				ui.SelectNamed(primarySig, []string{"api", "codex", "claude", "kimi"}, func(v string) string {
+					switch v {
+					case "codex":
+						return "OpenAI Codex (Pi)"
+					case "claude":
+						return "Claude (Pi)"
+					case "kimi":
+						return "Kimi (Pi)"
+					default:
+						return "自定义 API (api)"
+					}
+				}).Label("主模型通道")
 			})
-			settingsRow("接口协议", "兼容 OpenAI / Anthropic / Gemini 协议", func() {
-				ui.Select(apiProtoSig, []string{"openai", "anthropic", "gemini"}).Label("API 协议")
+			settingsRow("接口协议", "兼容 OpenAI Chat / OpenAI Responses / Anthropic / Gemini 协议", func() {
+				ui.SelectNamed(apiProtoSig, []string{"openai", "responses", "anthropic", "gemini"}, func(v string) string {
+					switch v {
+					case "responses":
+						return "OpenAI Responses"
+					case "anthropic":
+						return "Anthropic Messages"
+					case "gemini":
+						return "Google Gemini"
+					default:
+						return "OpenAI Chat"
+					}
+				}).Label("API 协议")
 			})
 			labeledField("API Base URL", apiURLSig, "https://api.openai.com/v1")
 			labeledField("API Key（留空保持已保存密钥）", apiKeySig, "sk-...")

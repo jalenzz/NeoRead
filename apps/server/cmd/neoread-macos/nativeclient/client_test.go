@@ -16,12 +16,14 @@ func TestClientAgainstRealInProcessServer(t *testing.T) {
 	}
 	defer store.DB.Close()
 
-	// Seed a real paper document with a tag and folder so label/trash/overview/assistance endpoints exercise real rows.
+	// Seed two real paper documents (one with a tag/folder, one to test merge).
 	docID := "11111111111111111111111111111111"
+	docID2 := "44444444444444444444444444444444"
 	_, err = store.DB.Exec(
 		`INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at,favorite,progress,percentage,library,tags,folders)
-		 VALUES(?,'pdf','Real Contract Paper','Author',1024,'2026-01-01T00:00:00Z','',0,'',0,'papers','["ml"]','["AI/LLM"]')`,
-		docID,
+		 VALUES(?,'pdf','Real Contract Paper','Author',1024,'2026-01-01T00:00:00Z','',0,'',0,'papers','["ml"]','["AI/LLM"]'),
+		        (?,'pdf','Duplicate Paper','Author',1024,'2026-01-02T00:00:00Z','',0,'',0,'papers','["dup"]','[]')`,
+		docID, docID2,
 	)
 	if err != nil {
 		t.Fatalf("seed doc: %v", err)
@@ -69,7 +71,7 @@ func TestClientAgainstRealInProcessServer(t *testing.T) {
 		t.Fatalf("PatchPreferences lost crossrefEmail: %+v err=%v", prefs, err)
 	}
 
-	// 3. Journal rank config accepts {enabled, filterMode, selected, key}.
+	// 3. Journal rank config accepts {enabled, filterMode, selected, key} and re-saving a fetched config with HasKey=true succeeds.
 	key := "test-key"
 	jcfg, err := client.PutJournalRankConfig(ctx, JournalRankConfig{
 		Enabled:    true,
@@ -79,6 +81,37 @@ func TestClientAgainstRealInProcessServer(t *testing.T) {
 	})
 	if err != nil || !jcfg.Enabled || !jcfg.HasKey {
 		t.Fatalf("put journal rank config: %+v err=%v", jcfg, err)
+	}
+	if jcfg2, err := client.PutJournalRankConfig(ctx, jcfg); err != nil || !jcfg2.Enabled {
+		t.Fatalf("re-saving fetched journal rank config (with HasKey=true) failed: %+v err=%v", jcfg2, err)
+	}
+
+	// 3b. AddAttachmentURL sends only {title, url} (no unknown "kind" field).
+	att, err := client.AddAttachmentURL(ctx, docID, "Code Repo", "https://example.com/repo")
+	if err != nil || att.ID == "" || att.URL != "https://example.com/repo" {
+		t.Fatalf("add link attachment: %+v err=%v", att, err)
+	}
+	if err := client.DeleteAttachment(ctx, docID, att.ID); err != nil {
+		t.Fatalf("delete link attachment: %v", err)
+	}
+
+	// 3c. PutAIConfig accepts valid primary agent ("codex"), api.protocol ("responses"), and webSearch.provider ("deepseek").
+	aiCfg, err := client.GetAIConfig(ctx)
+	if err != nil {
+		t.Fatalf("get ai config: %v", err)
+	}
+	aiCfg.Primary = "codex"
+	aiCfg.API.Protocol = "responses"
+	aiCfg.WebSearch = &neoread.WebSearchConfig{Provider: "deepseek"}
+	savedAI, err := client.PutAIConfig(ctx, aiCfg)
+	if err != nil || savedAI.Primary != "codex" || savedAI.API.Protocol != "responses" || savedAI.WebSearch == nil || savedAI.WebSearch.Provider != "deepseek" {
+		t.Fatalf("put ai config: %+v err=%v", savedAI, err)
+	}
+
+	// 3d. MergeDocuments decodes {document, trashed} and returns the master document.
+	merged, err := client.MergeDocuments(ctx, docID, []string{docID2})
+	if err != nil || merged.ID != docID {
+		t.Fatalf("merge documents: %+v err=%v", merged, err)
 	}
 
 	// 4. Tag & folder rename and delete use real {from, to?} schema.
@@ -100,8 +133,8 @@ func TestClientAgainstRealInProcessServer(t *testing.T) {
 		t.Fatalf("trash doc: %v", err)
 	}
 	trashed, err := client.ListTrash(ctx, "papers")
-	if err != nil || len(trashed) != 1 || trashed[0].ID != docID {
-		t.Fatalf("list trash: %+v err=%v", trashed, err)
+	if err != nil || len(trashed) != 2 {
+		t.Fatalf("list trash (merged duplicate + trashed master): %+v err=%v", trashed, err)
 	}
 	if _, err := client.RestoreDocument(ctx, docID); err != nil {
 		t.Fatalf("restore doc: %v", err)

@@ -310,11 +310,16 @@ func (h *nativeHost) DocumentFilePath(doc neoread.Document) string {
 	if lib == "" || doc.ID == "" {
 		return ""
 	}
+	ext := doc.Type
+	if ext == "" {
+		ext = "pdf"
+	}
+	// Match internal/neoread/store.go (Store.File): all PDFs live in <root>/papers/<id>.pdf.
 	dir := "books"
-	if doc.Library == "papers" {
+	if ext == "pdf" {
 		dir = "papers"
 	}
-	return filepath.Join(lib, dir, doc.ID, "original.pdf")
+	return filepath.Join(lib, dir, doc.ID+"."+ext)
 }
 
 func (h *nativeHost) DocumentCoverPath(doc neoread.Document) string {
@@ -324,16 +329,10 @@ func (h *nativeHost) DocumentCoverPath(doc neoread.Document) string {
 	if lib == "" || doc.ID == "" {
 		return ""
 	}
-	dir := "books"
-	if doc.Library == "papers" {
-		dir = "papers"
-	}
-	base := filepath.Join(lib, dir, doc.ID)
-	for _, name := range []string{"cover.png", "cover.jpg", "cover.jpeg", "cover.webp"} {
-		candidate := filepath.Join(base, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
+	// Match internal/neoread/book_info.go (pdfCoverPath): <root>/cache/<id>/cover/first-page.jpg.
+	candidate := filepath.Join(lib, "cache", doc.ID, "cover", "first-page.jpg")
+	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		return candidate
 	}
 	return ""
 }

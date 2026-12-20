@@ -265,3 +265,89 @@ func TestHumanReadableStatusFormattersContainNoRawJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestRealServerPaperMetadataBookCategoryAndSaveNoteShortcut(t *testing.T) {
+	st, err := neoread.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.DB.Close()
+
+	paperID := "55555555555555555555555555555555"
+	bookID := "66666666666666666666666666666666"
+	// Paper already has internal metadata.sources & lookup populated (must NOT cause 400 on manual save!).
+	_, err = st.DB.Exec(
+		`INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at,favorite,progress,percentage,library,metadata)
+		 VALUES(?,'pdf','Paper With Sources','Vaswani',1024,'2026-01-01T00:00:00Z','',0,'',0,'papers','{"venue":"NeurIPS","date":"2017","sources":{"venue":"crossref"},"lookup":"done"}'),
+		        (?,'pdf','Uncategorized Book','Author',2048,'2026-01-01T00:00:00Z','',0,'',0,'books','{}')`,
+		paperID, bookID,
+	)
+	if err != nil {
+		t.Fatalf("seed docs: %v", err)
+	}
+
+	srv := neoread.NewServer(st, "", "")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	client := nativeclient.New(ts.URL, srv.Token, ts.Client())
+	ctx := context.Background()
+
+	// Configure custom saveNote shortcut Cmd+Shift+S before starting.
+	customSave := (ui.KeyShortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyS}).Accelerator()
+	if err := client.PutPreferences(ctx, "shortcuts", map[string]string{"saveNote": customSave}); err != nil {
+		t.Fatalf("save custom shortcut: %v", err)
+	}
+
+	app := NewAppStore(client, &stubHost{}, nil, false)
+	if err := app.RefreshAll(ctx); err != nil {
+		t.Fatalf("RefreshAll: %v", err)
+	}
+
+	tt := ui.NewTester(MainView(app), 1360, 860)
+
+	// 1. Select paper with internal metadata.sources and click "保存元数据" -> must succeed (200) and persist!
+	app.SelectedDocID.Set(paperID)
+	tt.Frame()
+	if err := tt.Click("保存元数据"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		tt.Frame()
+		return tt.HasText("元数据已保存")
+	}, "saving paper metadata with existing internal sources failed")
+
+	// 2. Switch to Books mode, select book with empty category, click "保存信息" -> must succeed (200), not 400!
+	app.LibraryMode.Set(ModeBooks)
+	app.SelectedDocID.Set(bookID)
+	tt.Frame()
+	if err := tt.Click("保存信息"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		tt.Frame()
+		return tt.HasText("书籍信息已保存")
+	}, "saving book info with empty category failed")
+
+	// 3. Open paper in reader, edit note via snippet button, trigger custom Cmd+Shift+S shortcut -> persists to SQLite!
+	paper, _ := app.DocumentByID(paperID)
+	app.OpenDocument(paper)
+	tt.Frame()
+	if err := tt.Click("H2"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyS)
+	waitUntil(t, 3*time.Second, func() bool {
+		tt.Frame()
+		n, err := client.GetNote(ctx, paperID)
+		return err == nil && strings.Contains(n.Body, "## 小节标题")
+	}, "custom saveNote shortcut Cmd+Shift+S did not save note to SQLite")
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("static effects: %v", se)
+	}
+}

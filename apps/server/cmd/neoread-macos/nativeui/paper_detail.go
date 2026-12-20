@@ -175,23 +175,26 @@ func renderPaperDetail(app *AppStore) {
 									if d == nil {
 										return
 									}
-									meta := d.Metadata
-									meta.TranslatedTitle = strings.TrimSpace(transTitleSig.Peek())
-									meta.Venue = strings.TrimSpace(venueSig.Peek())
-									meta.Date = strings.TrimSpace(dateSig.Peek())
-									meta.DOI = strings.TrimSpace(doiSig.Peek())
-									meta.ArXiv = strings.TrimSpace(arxivSig.Peek())
-									meta.Remark = strings.TrimSpace(remarkSig.Peek())
-									meta.Abstract = strings.TrimSpace(abstractSig.Peek())
 									rating := 0
 									_, _ = fmt.Sscanf(ratingSig.Peek(), "%d", &rating)
-									meta.Rating = rating
+									// Only send manually editable fields accepted by internal/neoread/metadata.go
+									// (never include internal fields such as sources/lookup/lookedUpAt).
+									metaPatch := map[string]any{
+										"translatedTitle": strings.TrimSpace(transTitleSig.Peek()),
+										"venue":           strings.TrimSpace(venueSig.Peek()),
+										"date":            strings.TrimSpace(dateSig.Peek()),
+										"doi":             strings.TrimSpace(doiSig.Peek()),
+										"arxiv":           strings.TrimSpace(arxivSig.Peek()),
+										"remark":          strings.TrimSpace(remarkSig.Peek()),
+										"abstract":        strings.TrimSpace(abstractSig.Peek()),
+										"rating":          rating,
+									}
 
 									patchDocumentAsync(app, d.ID, map[string]any{
 										"title":         strings.TrimSpace(titleSig.Peek()),
 										"author":        strings.TrimSpace(authorSig.Peek()),
 										"readingStatus": statusSig.Peek(),
-										"metadata":      meta,
+										"metadata":      metaPatch,
 									}, "元数据已保存")
 								})
 								ui.Button("联网补全").OnClick(func() {

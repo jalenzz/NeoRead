@@ -344,8 +344,19 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 		}()
 	}
 
-	// Shortcuts scoped to the active reading workspace.
-	ui.Shortcut(ui.Cmd, ui.KeyS, func() { saveNoteNow() })
+	// Shortcuts scoped to the active reading workspace (follows Settings -> Shortcuts).
+	saveShortcutMemo := ui.NewMemo(func() string {
+		return app.Shortcuts.Get()["saveNote"]
+	})
+	ui.DynamicOn(saveShortcutMemo.Get, func(raw string) {
+		ks := ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if parsed, err := ui.ParseKeyShortcut(trimmed); err == nil && parsed.Key != 0 {
+				ks = parsed
+			}
+		}
+		ui.Shortcut(ks.Mods, ks.Key, func() { saveNoteNow() })
+	})
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Reading toolbar.

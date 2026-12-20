@@ -394,7 +394,21 @@ func renderBookDetail(app *AppStore) {
 
 					labeledField("书名", titleSig, "书籍标题")
 					labeledField("作者", authorSig, "作者")
-					labeledField("分类", catSig, "例如 计算机 / 历史")
+					ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+						ui.Text("文档类型").Style(styleSmall)
+						ui.SelectNamed(catSig, []string{"", "book", "article", "paper"}, func(v string) string {
+							switch v {
+							case "book":
+								return "书籍 (book)"
+							case "article":
+								return "文章 (article)"
+							case "paper":
+								return "论文 (paper)"
+							default:
+								return "未设置"
+							}
+						}).Label("书籍分类")
+					})
 
 					ui.Row().Style(s.Gap(8)).Children(func() {
 						ui.PrimaryButton("保存信息").OnClick(func() {
@@ -402,11 +416,15 @@ func renderBookDetail(app *AppStore) {
 							if d == nil {
 								return
 							}
-							patchDocumentAsync(app, d.ID, map[string]any{
-								"title":    strings.TrimSpace(titleSig.Peek()),
-								"author":   strings.TrimSpace(authorSig.Peek()),
-								"category": strings.TrimSpace(catSig.Peek()),
-							}, "书籍信息已保存")
+							patch := map[string]any{
+								"title":  strings.TrimSpace(titleSig.Peek()),
+								"author": strings.TrimSpace(authorSig.Peek()),
+							}
+							// Backend strictly accepts category ∈ {"book", "article", "paper"}.
+							if cat := strings.TrimSpace(catSig.Peek()); cat == "book" || cat == "article" || cat == "paper" {
+								patch["category"] = cat
+							}
+							patchDocumentAsync(app, d.ID, patch, "书籍信息已保存")
 						})
 						ui.Button(func() string {
 							if d := selectedBook.Get(); d != nil && d.Favorite {

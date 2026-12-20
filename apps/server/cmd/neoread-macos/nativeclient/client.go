@@ -231,9 +231,12 @@ func (c *Client) DeleteDocument(ctx context.Context, id string) error {
 }
 
 func (c *Client) MergeDocuments(ctx context.Context, targetID string, fromIDs []string) (neoread.Document, error) {
-	var doc neoread.Document
-	err := c.doJSON(ctx, http.MethodPost, "/api/documents/"+url.PathEscape(targetID)+"/merge", map[string]any{"from": fromIDs}, &doc)
-	return doc, err
+	var res struct {
+		Document neoread.Document `json:"document"`
+		Trashed  []string         `json:"trashed"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/documents/"+url.PathEscape(targetID)+"/merge", map[string]any{"from": fromIDs}, &res)
+	return res.Document, err
 }
 
 func (c *Client) RelateDocuments(ctx context.Context, id, otherID string) error {
@@ -416,7 +419,6 @@ func (c *Client) ListAttachments(ctx context.Context, docID string) ([]neoread.P
 func (c *Client) AddAttachmentURL(ctx context.Context, docID, title, rawURL string) (neoread.PaperAttachment, error) {
 	var item neoread.PaperAttachment
 	err := c.doJSON(ctx, http.MethodPost, "/api/documents/"+url.PathEscape(docID)+"/attachments", map[string]any{
-		"kind":  "link",
 		"title": title,
 		"url":   rawURL,
 	}, &item)
@@ -854,8 +856,20 @@ func (c *Client) PutJournalRankConfig(ctx context.Context, cfg JournalRankConfig
 	if cfg.FilterMode == "" {
 		cfg.FilterMode = "include"
 	}
+	// Strip HasKey because backend decode() uses DisallowUnknownFields().
+	reqBody := struct {
+		Enabled    bool     `json:"enabled"`
+		FilterMode string   `json:"filterMode"`
+		Selected   []string `json:"selected"`
+		Key        *string  `json:"key,omitempty"`
+	}{
+		Enabled:    cfg.Enabled,
+		FilterMode: cfg.FilterMode,
+		Selected:   cfg.Selected,
+		Key:        cfg.Key,
+	}
 	var out JournalRankConfig
-	err := c.doJSON(ctx, http.MethodPut, "/api/journal-ranks/config", cfg, &out)
+	err := c.doJSON(ctx, http.MethodPut, "/api/journal-ranks/config", reqBody, &out)
 	return out, err
 }
 
