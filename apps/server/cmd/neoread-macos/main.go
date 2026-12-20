@@ -7,13 +7,16 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"runtime"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"neoread.local/server/cmd/neoread-macos/nativeclient"
+	"neoread.local/server/cmd/neoread-macos/nativeui"
+	"neoread.local/server/cmd/neoread-macos/pdfslot"
 	"neoread.local/server/internal/runtimeenv"
 )
 
@@ -59,6 +62,7 @@ type appState struct {
 	diagnostics      *diagnosticLogs
 	startup          *startupWindow
 	window           *mygo.Window
+	appStore         *nativeui.AppStore
 	paths            runtimePaths
 	pageReady        bool
 	opening          bool
@@ -96,6 +100,19 @@ func (s *appState) activeHooks() lifecycleHooks {
 		migrateLibrary:  migrateLibrary,
 		saveLibrary:     saveLibraryDirectory,
 		flush: func(win *mygo.Window) flushResult {
+			s.mu.Lock()
+			store := s.appStore
+			s.mu.Unlock()
+			if store != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				res := store.FlushPending(ctx)
+				errText := ""
+				if res.Err != nil {
+					errText = res.Err.Error()
+				}
+				return flushResult{error: errText, noteSaveDiscarded: res.NoteSaveDiscarded}
+			}
 			wait := s.desktop.beginFlush()
 			defer s.desktop.endFlush()
 			if win != nil {
@@ -194,6 +211,16 @@ func main() {
 	mygo.App.OnOpenURL(func(raw string) {
 		target := parseNeoReadLink(raw)
 		if target == nil {
+			return
+		}
+		state.mu.Lock()
+		store := state.appStore
+		win := state.window
+		state.mu.Unlock()
+		if store != nil && win != nil {
+			store.HandleDeepLink(target.ID, target.Page)
+			win.Show()
+			win.Focus()
 			return
 		}
 		state.desktop.queueLink(*target)
@@ -619,17 +646,24 @@ func (s *appState) openMainWindow() error {
 	}
 	appearance := appearanceOnly(settings)
 	mygo.Theme.SetSource(themeSource(appearance.Appearance))
-	preload, err := preloadScript(appearance)
-	if err != nil {
-		return err
+
+	var client *nativeclient.Client
+	if server != nil && !recovery {
+		client = nativeclient.New(server.url, server.token, server.client)
 	}
-	target := pageOrigin + "/"
-	if recovery {
-		target += "?libraryRecovery=1"
+	store := nativeui.NewAppStore(client, newNativeHost(s), pdfslot.PlaceholderProvider{DefaultPages: 12}, recovery)
+	if appearance.Appearance != "" {
+		store.Appearance.Set(appearance.Appearance)
 	}
+	if lang, ok := settings["language"].(string); ok && (lang == "zh" || lang == "en") {
+		store.Lang.Set(lang)
+	}
+	if mode, ok := settings["libraryMode"].(string); ok && (mode == nativeui.ModePapers || mode == nativeui.ModeBooks) {
+		store.LibraryMode.Set(mode)
+	}
+
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:          "NeoRead",
-		URL:            target,
 		Width:          1440,
 		Height:         940,
 		MinWidth:       1000,
@@ -642,47 +676,16 @@ func (s *appState) openMainWindow() error {
 			SystemLightMode:    appearance.SystemLightMode,
 			SystemDarkContrast: appearance.SystemDarkContrast,
 		}, mygo.Theme.IsDark()),
-		Page: mygo.PageOptions{
-			PreloadScript: preload,
-		},
-	})
-	pages.allow(win)
-	win.Page().SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		return allowPagePermission(req, pageOrigin)
-	})
-	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions {
-		return nil
-	})
-	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
-		parsed, err := url.Parse(e.URL)
-		if err != nil || parsed.Scheme+"://"+parsed.Host != pageOrigin {
-			e.PreventDefault()
-		}
-	})
-	win.OnReadyToShow(func() {
-		s.mu.Lock()
-		startup := s.startup
-		s.startup = nil
-		migration := s.pendingMigration
-		s.pendingMigration = nil
-		pathsSnapshot := s.paths
-		s.mu.Unlock()
-		if startup != nil {
-			startup.Destroy()
-		}
-		win.Show()
-		if migration != nil {
-			go promptLegacyCleanup(win, pathsSnapshot.appData, pathsSnapshot.userData, *migration)
-		}
+		Content: ui.View(nativeui.MainView(store)),
 	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		s.handleClose(e)
 	})
 	win.OnClosed(func() {
-		pages.forget(win)
 		s.mu.Lock()
 		if s.window == win {
 			s.window = nil
+			s.appStore = nil
 			s.desktop.attach(s.server, nil, s.paths.library, s.paths.userData)
 		}
 		s.mu.Unlock()
@@ -694,8 +697,28 @@ func (s *appState) openMainWindow() error {
 		return nil
 	}
 	s.window = win
+	s.appStore = store
+	startup := s.startup
+	s.startup = nil
+	migration := s.pendingMigration
+	s.pendingMigration = nil
+	pathsSnapshot := s.paths
 	s.desktop.attach(server, win, paths.library, paths.userData)
 	s.mu.Unlock()
+
+	if startup != nil {
+		startup.Destroy()
+	}
+	win.Show()
+	if migration != nil {
+		go promptLegacyCleanup(win, pathsSnapshot.appData, pathsSnapshot.userData, *migration)
+	}
+	// Replay any deep links queued before the native window opened.
+	if links := s.desktop.TakeLinks(); len(links) > 0 {
+		for _, link := range links {
+			store.HandleDeepLink(link.ID, link.Page)
+		}
+	}
 	return nil
 }
 
@@ -849,7 +872,14 @@ func (s *appState) flushOpened() {
 	s.mu.Lock()
 	paths := s.pending
 	s.pending = nil
+	store := s.appStore
 	s.mu.Unlock()
+	if store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		store.OpenFilesFromOS(ctx, paths)
+		return
+	}
 	s.desktop.importOpened(paths)
 }
 

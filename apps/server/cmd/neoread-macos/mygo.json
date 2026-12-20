@@ -14,13 +14,6 @@
       ],
       "name": "PDF Document",
       "mimeType": "application/pdf"
-    },
-    {
-      "ext": [
-        "epub"
-      ],
-      "name": "EPUB Document",
-      "mimeType": "application/epub+zip"
     }
   ],
   "macos": {
