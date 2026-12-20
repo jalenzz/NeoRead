@@ -122,6 +122,10 @@ try {
       const links = await window.mygo.call("Desktop.TakeLinks");
       const plugins = await window.neoreadDesktop.citePlugins();
       const known = await window.neoreadDesktop.chatFilesKnown(["local-missing"]);
+      await window.neoreadDesktop.setDocumentTabActive(true);
+      const tabAccel = await window.mygo.call("Desktop.CloseMenuAccelerator");
+      await window.neoreadDesktop.setDocumentTabActive(false);
+      const libraryAccel = await window.mygo.call("Desktop.CloseMenuAccelerator");
       window.neoreadDesktop.recordDiagnostic({event: "desktop.shell_test", detail: "live"});
       return JSON.stringify({
         proxyMode: proxy && proxy.settings && proxy.settings.mode,
@@ -129,6 +133,8 @@ try {
         links: Array.isArray(links) ? links.length : -1,
         wordPlugin: Array.isArray(plugins) && plugins.some((item) => item.kind === "word"),
         chatUnknown: Array.isArray(known) && known[0] === false,
+        tabAccel,
+        libraryAccel,
         keys: [
           "proxySettings",
           "saveProxySettings",
@@ -152,6 +158,9 @@ try {
   `);
   if (!desktop.keys || !desktop.proxyMode || desktop.commandSupported || desktop.links < 0 || !desktop.wordPlugin || !desktop.chatUnknown) {
     throw new Error("桌面能力未接到页面: " + JSON.stringify(desktop));
+  }
+  if (desktop.tabAccel !== "" || desktop.libraryAccel !== "CmdOrCtrl+W") {
+    throw new Error("文档标签未接管关闭快捷键: " + JSON.stringify(desktop));
   }
 
   const pdf = await waitFor("PDF canvas", async () => {

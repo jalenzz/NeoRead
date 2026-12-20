@@ -638,6 +638,20 @@ func (d *Desktop) SetDocumentTabActive(active bool) {
 	d.mu.Lock()
 	d.tabActive = active
 	d.mu.Unlock()
+	applyDocumentTabMenu(active)
+}
+
+func (d *Desktop) DocumentTabActive() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.tabActive
+}
+
+func (d *Desktop) CloseMenuAccelerator() string {
+	if accel := currentCloseMenuAccelerator(); accel != "" || d.DocumentTabActive() {
+		return accel
+	}
+	return closeMenuAccelerator(false)
 }
 
 func (d *Desktop) FindEndNoteLibraries(id string) (endnoteSearchResult, error) {
