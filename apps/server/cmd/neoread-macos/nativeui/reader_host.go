@@ -218,8 +218,10 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 			}
 			if note, err := app.Client.GetNote(ctx, id); err == nil {
 				app.PostUI(func() {
-					noteBody.Set(note.Body)
-					noteDirty.Set(false)
+					if !noteDirty.Peek() {
+						noteBody.Set(note.Body)
+						noteDirty.Set(false)
+					}
 				})
 			}
 			if st, err := app.Client.GetAssistance(ctx, id); err == nil {
