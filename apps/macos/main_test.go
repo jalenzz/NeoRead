@@ -56,3 +56,15 @@ func TestAttachFrontendRequiresIndexHTML(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHostedPageOriginIgnoresDevURLInProduction(t *testing.T) {
+	t.Setenv("MYGO_DEV_URL", "http://localhost:5173")
+	t.Setenv("MYGO_ENV", "production")
+	if origin := hostedPageOrigin(); origin != "mygo://localhost" {
+		t.Fatal(origin)
+	}
+	t.Setenv("MYGO_ENV", "")
+	if origin := hostedPageOrigin(); origin != "http://localhost:5173" {
+		t.Fatal(origin)
+	}
+}

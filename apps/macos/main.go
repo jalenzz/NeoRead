@@ -181,15 +181,23 @@ func allowPagePermission(req mygo.PermissionRequest, allowedOrigin string) bool 
 	return true
 }
 
+// hostedDevURL mirrors mygo: a leftover MYGO_DEV_URL is ignored outside dev.
+func hostedDevURL() string {
+	if !mygo.IsDev() {
+		return ""
+	}
+	return os.Getenv("MYGO_DEV_URL")
+}
+
 func hostedPageOrigin() string {
-	if dev := os.Getenv("MYGO_DEV_URL"); dev != "" {
+	if dev := hostedDevURL(); dev != "" {
 		return originOf(dev)
 	}
 	return "mygo://localhost"
 }
 
 func attachFrontend(web string) error {
-	if os.Getenv("MYGO_DEV_URL") != "" {
+	if hostedDevURL() != "" {
 		return nil
 	}
 	index := filepath.Join(web, "index.html")
