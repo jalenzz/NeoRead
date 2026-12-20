@@ -82,3 +82,26 @@ func TestWindowBackground(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDevIsolationSeparatesUserDataDirectory(t *testing.T) {
+	appData, devUserData := isolatedUserData("/Users/test/Library/Application Support/NeoRead", false, func(string) string { return "" })
+	if appData != "/Users/test/Library/Application Support" {
+		t.Fatalf("appData = %s", appData)
+	}
+	if devUserData != "/Users/test/Library/Application Support/NeoRead Dev" {
+		t.Fatalf("devUserData = %s", devUserData)
+	}
+	_, prodUserData := isolatedUserData("/Users/test/Library/Application Support/NeoRead", true, func(string) string { return "" })
+	if prodUserData != "/Users/test/Library/Application Support/NeoRead" {
+		t.Fatalf("prodUserData = %s", prodUserData)
+	}
+	iso := devIsolation(false, func(key string) string {
+		if key == "NEOREAD_DEV_CONNECTOR" {
+			return "1"
+		}
+		return ""
+	})
+	if !iso.enableConnector || iso.registerProtocol {
+		t.Fatalf("unexpected dev isolation: %+v", iso)
+	}
+}

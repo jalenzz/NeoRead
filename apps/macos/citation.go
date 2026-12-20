@@ -190,15 +190,17 @@ func (s *citationService) open(session *citationSession) {
 		},
 	})
 	win.SetVisibleOnAllWorkspaces(true)
+	win.Page().SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) { e.PreventDefault() })
 	win.OnClosed(func() { s.fail(session, "citation.window_closed") })
 	s.mu.Lock()
-	if s.current == session {
+	active := s.current == session
+	if active {
 		session.window = win
 	}
 	s.mu.Unlock()
-	if s.current != session {
+	if !active {
 		win.Destroy()
 	}
 }
@@ -251,11 +253,17 @@ func (s *citationService) fail(session *citationSession, reason string) {
 }
 
 func (s *citationService) destroy(session *citationSession) {
-	if session.timer != nil {
-		session.timer.Stop()
+	s.mu.Lock()
+	timer := session.timer
+	window := session.window
+	session.timer = nil
+	session.window = nil
+	s.mu.Unlock()
+	if timer != nil {
+		timer.Stop()
 	}
-	if session.window != nil {
-		session.window.Destroy()
+	if window != nil {
+		window.Destroy()
 	}
 }
 

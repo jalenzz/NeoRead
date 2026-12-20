@@ -57,7 +57,7 @@ await cp(
 await cp(
   join(root, "apps/cite-plugins/word/NeoRead.dotm"),
   join(staging, "cite-plugins/word/NeoRead.dotm"),
-).catch(() => {});
+);
 
 for (const name of ["neoread-server", "neoread"]) {
   await copyFile(join(root, "apps/desktop/bin", name), join(staging, "bin", name));

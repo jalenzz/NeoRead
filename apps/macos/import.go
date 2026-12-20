@@ -50,15 +50,16 @@ func libraryForOpen(path string) string {
 	return "books"
 }
 
-func (s *localServer) importPaths(paths []string, library string, allowLarge bool, folder string, largePapers map[string]string) (openedFiles, error) {
+func (s *localServer) importPaths(paths []string, library string, allowLarge bool, folder string) (openedFiles, map[string]string, error) {
 	result := openedFiles{Documents: []string{}, Large: []largePaper{}}
+	addedLarge := map[string]string{}
 	for _, path := range paths {
 		if !acceptedImport(path, library) {
 			continue
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return result, err
+			return result, addedLarge, err
 		}
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
@@ -77,24 +78,24 @@ func (s *localServer) importPaths(paths []string, library string, allowLarge boo
 		}
 		part, err := writer.CreateFormFile("file", filepath.Base(path))
 		if err != nil {
-			return result, err
+			return result, addedLarge, err
 		}
 		if _, err := part.Write(data); err != nil {
-			return result, err
+			return result, addedLarge, err
 		}
 		if err := writer.Close(); err != nil {
-			return result, err
+			return result, addedLarge, err
 		}
 		req, err := http.NewRequest(http.MethodPost, s.url+"/api/documents", &body)
 		if err != nil {
-			return result, err
+			return result, addedLarge, err
 		}
 		req.Header.Set("Authorization", "Bearer "+s.token)
 		req.Header.Set("Content-Type", writer.FormDataContentType())
 		client := &http.Client{Timeout: 2 * time.Minute}
 		res, err := client.Do(req)
 		if err != nil {
-			return result, err
+			return result, addedLarge, err
 		}
 		payload, _ := io.ReadAll(res.Body)
 		res.Body.Close()
@@ -103,7 +104,7 @@ func (s *localServer) importPaths(paths []string, library string, allowLarge boo
 				ID string `json:"id"`
 			}
 			if err := json.Unmarshal(payload, &document); err != nil {
-				return result, err
+				return result, addedLarge, err
 			}
 			result.Documents = append(result.Documents, document.ID)
 			continue
@@ -114,15 +115,15 @@ func (s *localServer) importPaths(paths []string, library string, allowLarge boo
 			if failure.Error == "" {
 				failure.Error = "导入失败"
 			}
-			return result, fmt.Errorf("%s", failure.Error)
+			return result, addedLarge, fmt.Errorf("%s", failure.Error)
 		}
 		idBytes := make([]byte, 16)
 		if _, err := rand.Read(idBytes); err != nil {
-			return result, err
+			return result, addedLarge, err
 		}
 		id := hex.EncodeToString(idBytes)
-		largePapers[id] = path
+		addedLarge[id] = path
 		result.Large = append(result.Large, largePaper{ID: id, Name: filepath.Base(path), Pages: failure.Pages})
 	}
-	return result, nil
+	return result, addedLarge, nil
 }

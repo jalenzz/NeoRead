@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,8 +60,10 @@ func saveExportFile(window *mygo.Window, name string, data []byte) (bool, error)
 }
 
 func commitExportFile(path string, data []byte) error {
-	temporary := filepath.Join(filepath.Dir(path), fmt.Sprintf(".neoread-export-%d.tmp", time.Now().UnixNano()))
-	if err := os.WriteFile(temporary, data, 0o600); err != nil {
+	suffix := make([]byte, 8)
+	_, _ = rand.Read(suffix)
+	temporary := filepath.Join(filepath.Dir(path), fmt.Sprintf(".neoread-export-%s.tmp", hex.EncodeToString(suffix)))
+	if err := os.WriteFile(temporary, data, 0o644); err != nil {
 		return fmt.Errorf("文件保存失败，请重试")
 	}
 	if err := os.Rename(temporary, path); err != nil {
@@ -101,6 +105,7 @@ func (p *markdownPrint) render(id, html string) ([]byte, error) {
 		},
 	})
 	win.Page().OnDOMReady(func() { close(ready) })
+	win.Page().SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) { e.PreventDefault() })
 	p.mu.Lock()
