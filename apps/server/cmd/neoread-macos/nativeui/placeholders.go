@@ -7,22 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Stubs below are incrementally replaced by full implementations in Tasks 3-6.
-
-func renderPaperLibrary(app *AppStore) {
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(8)).Children(func() {
-		ui.Text("论文库").Style(styleTitle)
-		ui.Text(func() string {
-			n := 0
-			for _, d := range app.Docs.Get() {
-				if docLibrary(d) == ModePapers {
-					n++
-				}
-			}
-			return fmt.Sprintf("共 %d 篇文档", n)
-		}).Style(styleMuted)
-	})
-}
+// Stubs below are incrementally replaced by full implementations in Tasks 4-6.
 
 func renderBookLibrary(app *AppStore) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(8)).Children(func() {
@@ -72,12 +57,34 @@ func renderSettingsDialog(app *AppStore) {
 	})
 }
 
-func renderActiveDialogs(app *AppStore) {
-	ui.DialogFor(app.ActiveDialog, func(kind string, panel ui.Element) {
-		panel.Label(kind)
-		ui.Column().Style(s.Gap(12)).Children(func() {
-			ui.Text(kind).Style(styleTitle)
-			ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
-		})
+func renderTagBoardDialog(app *AppStore, panel ui.Element) {
+	panel.Label("标签看板")
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		ui.Text("标签看板").Style(styleTitle)
+		ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
+	})
+}
+
+func renderDocumentOverviewDialog(app *AppStore, panel ui.Element) {
+	panel.Label("文档概览")
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		ui.Text("文档概览").Style(styleTitle)
+		ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
+	})
+}
+
+func renderExportDocumentDialog(app *AppStore, panel ui.Element) {
+	panel.Label("导出文档")
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		ui.Text("导出文档").Style(styleTitle)
+		ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
+	})
+}
+
+func renderProcessingUsageDialog(app *AppStore, panel ui.Element) {
+	panel.Label("处理统计")
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		ui.Text("处理统计").Style(styleTitle)
+		ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
 	})
 }
