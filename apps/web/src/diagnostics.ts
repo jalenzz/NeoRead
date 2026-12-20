@@ -1,4 +1,4 @@
-import { setDiagnosticReporter } from "@neoread/api";
+import { apiURL, setDiagnosticReporter } from "@neoread/api";
 import {
   diagnosticError,
   redact,
@@ -16,7 +16,7 @@ export function reportDiagnostic(event: DiagnosticEvent) {
   } else if (token) {
     pending = pending.then(async () => {
       try {
-        await fetch("/api/diagnostics/events", {
+        await fetch(apiURL("/api/diagnostics/events"), {
           method: "POST",
           headers: {
             Authorization: `Bearer ${token}`,
@@ -66,7 +66,7 @@ export async function exportDiagnostics(): Promise<boolean> {
   if (window.neoreadDesktop?.exportDiagnostics)
     return window.neoreadDesktop.exportDiagnostics();
   await pending;
-  const response = await fetch("/api/diagnostics/export", {
+  const response = await fetch(apiURL("/api/diagnostics/export"), {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!response.ok)

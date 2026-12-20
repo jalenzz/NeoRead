@@ -146,6 +146,14 @@ export function validateDiagnosticEvent(
 
 /** Hide query strings, resource capabilities and user-supplied path segments. */
 export function diagnosticRoute(path: string): string {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+    try {
+      const url = new URL(path);
+      path = url.pathname + url.search;
+    } catch {
+      /* Keep the original path when it is not a URL. */
+    }
+  }
   const parts = path.split(/[?#]/, 1)[0].split("/");
   const known = new Set([
     "",

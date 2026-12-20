@@ -28,6 +28,8 @@ export { ChatStreamError, type ChatStreamEvent } from "./chat-stream";
 import { consumeCiteEvents, type CiteEvent } from "./cite-events";
 export type { CiteEvent } from "./cite-events";
 import createClient from "openapi-fetch";
+import { apiBaseURL, apiURL, setAPIBase } from "./api-base";
+export { apiURL };
 import type { components, paths } from "./schema";
 import type {
   ChatRun,
@@ -72,8 +74,9 @@ export type CustomPrompt = { id: string; description: string; prompt: string };
 export type WorkbenchActivity = components["schemas"]["WorkbenchActivity"];
 export type SkillSummary = components["schemas"]["SkillSummary"];
 export type SkillDraft = components["schemas"]["SkillDraft"];
-export function configureAPI(token: string) {
+export function configureAPI(token: string, base = "") {
   sessionToken = token;
+  setAPIBase(base);
 }
 /** PDF.js reuses these credentials for both the initial request and byte ranges. */
 export function paperAttachmentSource(
@@ -81,12 +84,16 @@ export function paperAttachmentSource(
   attachmentId: string,
 ) {
   return {
-    url: `/api/documents/${encodeURIComponent(documentId)}/attachments/${encodeURIComponent(attachmentId)}/file`,
+    url: apiURL(
+      `/api/documents/${encodeURIComponent(documentId)}/attachments/${encodeURIComponent(attachmentId)}/file`,
+    ),
     httpHeaders: { Authorization: `Bearer ${sessionToken}` },
   };
 }
 export function publicationURL(documentId: string, resource: string) {
-  return `/pub/${encodeURIComponent(sessionToken)}/${encodeURIComponent(documentId)}/${resource}`;
+  return apiURL(
+    `/pub/${encodeURIComponent(sessionToken)}/${encodeURIComponent(documentId)}/${resource}`,
+  );
 }
 /** The book's own cover, or the stored first page of a PDF. */
 export function coverURL(documentId: string, revision?: number) {
@@ -105,7 +112,14 @@ export function blockImageURL(
     `assets/${encodeURIComponent(blockId)}.png${revision ? `?v=${encodeURIComponent(revision)}` : ""}`,
   );
 }
-export const client = createClient<paths>();
+export const client = createClient<paths>({
+  fetch: (request) => {
+    const base = apiBaseURL();
+    if (!base) return fetch(request);
+    const current = new URL(request.url);
+    return fetch(base + current.pathname + current.search, request);
+  },
+});
 const requestStarted = new WeakMap<Request, number>();
 client.use({
   onRequest({ request }) {
@@ -347,7 +361,7 @@ export const api = {
     options?: AttachmentUploadOptions,
   ) =>
     uploadAttachment<PaperAttachment>(
-      `/api/documents/${encodeURIComponent(id)}/attachments`,
+      apiURL(`/api/documents/${encodeURIComponent(id)}/attachments`),
       sessionToken,
       file,
       options,

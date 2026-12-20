@@ -31,7 +31,9 @@ const removeScrollbars = installScrollbars(document);
 if (import.meta.hot) import.meta.hot.dispose(removeScrollbars);
 const removeTeXCopy = installTeXCopy(document);
 if (import.meta.hot) import.meta.hot.dispose(removeTeXCopy);
+const host = window.neoreadHost;
 const token =
+  host?.token ||
   new URLSearchParams(location.hash.slice(1)).get("token") ||
   sessionStorage.getItem("neoread-session") ||
   "";
@@ -39,7 +41,7 @@ if (token) {
   sessionStorage.setItem("neoread-session", token);
   history.replaceState(null, "", location.pathname + location.search);
 }
-configureAPI(token);
+configureAPI(token, host?.apiBase || "");
 const removeDiagnostics = installDiagnostics(token);
 if (import.meta.hot) import.meta.hot.dispose(removeDiagnostics);
 const language = storedLanguage();
