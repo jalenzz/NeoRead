@@ -28,8 +28,6 @@ export { ChatStreamError, type ChatStreamEvent } from "./chat-stream";
 import { consumeCiteEvents, type CiteEvent } from "./cite-events";
 export type { CiteEvent } from "./cite-events";
 import createClient from "openapi-fetch";
-import { apiBaseURL, apiURL, setAPIBase } from "./api-base";
-export { apiURL };
 import type { components, paths } from "./schema";
 import type {
   ChatRun,
@@ -74,10 +72,8 @@ export type CustomPrompt = { id: string; description: string; prompt: string };
 export type WorkbenchActivity = components["schemas"]["WorkbenchActivity"];
 export type SkillSummary = components["schemas"]["SkillSummary"];
 export type SkillDraft = components["schemas"]["SkillDraft"];
-export function configureAPI(token: string, base = "") {
+export function configureAPI(token: string) {
   sessionToken = token;
-  setAPIBase(base);
-  client = createAPIClient(apiBaseURL());
 }
 /** PDF.js reuses these credentials for both the initial request and byte ranges. */
 export function paperAttachmentSource(
@@ -85,16 +81,17 @@ export function paperAttachmentSource(
   attachmentId: string,
 ) {
   return {
-    url: apiURL(
-      `/api/documents/${encodeURIComponent(documentId)}/attachments/${encodeURIComponent(attachmentId)}/file`,
-    ),
+    url: `/api/documents/${encodeURIComponent(documentId)}/attachments/${encodeURIComponent(attachmentId)}/file`,
     httpHeaders: { Authorization: `Bearer ${sessionToken}` },
   };
 }
+/**
+ * Pages of the macOS app hold no token: the app's own scheme admits them,
+ * and publication paths take the "app" capability in place of the token.
+ */
+const pageCapability = "app";
 export function publicationURL(documentId: string, resource: string) {
-  return apiURL(
-    `/pub/${encodeURIComponent(sessionToken)}/${encodeURIComponent(documentId)}/${resource}`,
-  );
+  return `/pub/${encodeURIComponent(sessionToken || pageCapability)}/${encodeURIComponent(documentId)}/${resource}`;
 }
 /** The book's own cover, or the stored first page of a PDF. */
 export function coverURL(documentId: string, revision?: number) {
@@ -113,47 +110,40 @@ export function blockImageURL(
     `assets/${encodeURIComponent(blockId)}.png${revision ? `?v=${encodeURIComponent(revision)}` : ""}`,
   );
 }
+export const client = createClient<paths>();
 const requestStarted = new WeakMap<Request, number>();
-function createAPIClient(base: string) {
-  const next = createClient<paths>({
-    ...(base ? { baseUrl: base } : {}),
-    fetch: (request) => fetch(request),
-  });
-  next.use({
-    onRequest({ request }) {
-      request.headers.set("Authorization", `Bearer ${sessionToken}`);
-      requestStarted.set(request, performance.now());
-      return request;
-    },
-    onResponse({ request, response }) {
-      const started = requestStarted.get(request);
-      reportRequestFinish({
-        level: response.ok ? "info" : "error",
-        event: "api.finish",
-        route: diagnosticRoute(new URL(request.url).pathname),
-        method: request.method,
-        status: response.status,
-        requestId: response.headers.get("X-NeoRead-Request-ID") || undefined,
-        durationMs:
-          started === undefined
-            ? undefined
-            : Math.round(performance.now() - started),
-      });
-      return response;
-    },
-    onError({ request, error }) {
-      reportDiagnostic({
-        level: "error",
-        event: "api.failed",
-        route: diagnosticRoute(new URL(request.url).pathname),
-        method: request.method,
-      });
-      return;
-    },
-  });
-  return next;
-}
-export let client = createAPIClient("");
+client.use({
+  onRequest({ request }) {
+    request.headers.set("Authorization", `Bearer ${sessionToken}`);
+    requestStarted.set(request, performance.now());
+    return request;
+  },
+  onResponse({ request, response }) {
+    const started = requestStarted.get(request);
+    reportRequestFinish({
+      level: response.ok ? "info" : "error",
+      event: "api.finish",
+      route: diagnosticRoute(new URL(request.url).pathname),
+      method: request.method,
+      status: response.status,
+      requestId: response.headers.get("X-NeoRead-Request-ID") || undefined,
+      durationMs:
+        started === undefined
+          ? undefined
+          : Math.round(performance.now() - started),
+    });
+    return response;
+  },
+  onError({ request, error }) {
+    reportDiagnostic({
+      level: "error",
+      event: "api.failed",
+      route: diagnosticRoute(new URL(request.url).pathname),
+      method: request.method,
+    });
+    return;
+  },
+});
 /** A failed request; `code` and `pages` identify a long paper to confirm. */
 export class RequestError extends Error {
   constructor(
@@ -366,7 +356,7 @@ export const api = {
     options?: AttachmentUploadOptions,
   ) =>
     uploadAttachment<PaperAttachment>(
-      apiURL(`/api/documents/${encodeURIComponent(id)}/attachments`),
+      `/api/documents/${encodeURIComponent(id)}/attachments`,
       sessionToken,
       file,
       options,

@@ -6,12 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"neoread.local/server/internal/neoread"
 )
 
 func libraryDirectory(userData string) (string, error) {
@@ -96,36 +95,18 @@ func hasLibraryDatabase(directory string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func validateLibraryDirectory(directory, binary string) error {
+func validateLibraryDirectory(directory string) error {
 	if !filepath.IsAbs(directory) || strings.Contains(directory, "?") {
 		return fmt.Errorf("请选择有效的绝对路径，书库路径不能包含 ?。")
 	}
 	if _, err := existingDatabase(directory); err != nil {
 		return err
 	}
-	cmd := exec.Command(binary, "--data", directory, "--check-library")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		text := strings.TrimSpace(string(out))
-		if text == "" {
-			text = err.Error()
-		}
-		return fmt.Errorf("%s", text)
-	}
-	return nil
+	return neoread.ValidateLibrary(directory)
 }
 
-func migrateLibrary(source, destination, binary string) error {
-	cmd := exec.Command(binary, "--data", source, "--migrate-library", destination)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		text := strings.TrimSpace(string(out))
-		if text == "" {
-			text = err.Error()
-		}
-		return fmt.Errorf("%s", text)
-	}
-	return nil
+func migrateLibrary(source, destination string) error {
+	return neoread.CopyLibrary(source, destination)
 }
 
 func assertSafeLibraryPath(directory, installation string) error {
@@ -156,75 +137,6 @@ func containsPath(parent, child string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
-}
-
-type recoveryServer struct {
-	url    string
-	server *http.Server
-}
-
-func startLibraryRecoveryServer(web string) (*recoveryServer, error) {
-	root, err := filepath.EvalSymlinks(web)
-	if err != nil {
-		return nil, err
-	}
-	mime := map[string]string{
-		".html":  "text/html; charset=utf-8",
-		".js":    "text/javascript",
-		".css":   "text/css",
-		".svg":   "image/svg+xml",
-		".png":   "image/png",
-		".woff2": "font/woff2",
-		".woff":  "font/woff",
-		".ico":   "image/x-icon",
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		name := r.URL.Path
-		if name == "/" {
-			name = "/index.html"
-		}
-		file, err := filepath.EvalSymlinks(filepath.Join(root, filepath.Clean(name)))
-		if err != nil || !strings.HasPrefix(file, root+string(os.PathSeparator)) {
-			http.NotFound(w, r)
-			return
-		}
-		kind := mime[strings.ToLower(filepath.Ext(file))]
-		if kind == "" {
-			http.NotFound(w, r)
-			return
-		}
-		body, err := os.ReadFile(file)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", kind)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		if r.Method == http.MethodHead {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		_, _ = w.Write(body)
-	})
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
-	}
-	server := &http.Server{Handler: mux}
-	go func() { _ = server.Serve(listener) }()
-	return &recoveryServer{url: "http://" + listener.Addr().String(), server: server}, nil
-}
-
-func (s *recoveryServer) stop() {
-	if s != nil && s.server != nil {
-		_ = s.server.Close()
-	}
 }
 
 func copyFile(src, dst string) error {

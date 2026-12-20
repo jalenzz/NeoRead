@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -49,16 +48,15 @@ func TestReadCiteEventsIgnoresBrokenPayload(t *testing.T) {
 
 func TestCitationFinishPostsActivateAndError(t *testing.T) {
 	var gotPath, gotAuth, gotBody string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		data, _ := io.ReadAll(r.Body)
 		gotBody = string(data)
 		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	service := &citationService{url: server.URL, token: "secret"}
+	})
+	local := &localServer{url: "http://127.0.0.1", token: "secret", client: &http.Client{Transport: handlerTransport{handler}}}
+	service := &citationService{server: local}
 	if err := service.finish("tx-1", "cancelled"); err != nil {
 		t.Fatal(err)
 	}

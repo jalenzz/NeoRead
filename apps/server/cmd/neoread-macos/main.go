@@ -2,23 +2,20 @@ package main
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"log"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"neoread.local/server/internal/runtimeenv"
 )
-
-//go:embed preload.js
-var preloadJS string
 
 var (
 	flushEvent          = mygo.NewEvent[struct{}]("neoread:flush")
@@ -32,7 +29,6 @@ type pendingLibraryMove struct {
 	destination string
 	existing    bool
 	userData    string
-	binary      string
 	resolve     func(bool)
 }
 
@@ -40,8 +36,8 @@ type lifecycleHooks struct {
 	quit                func()
 	relaunch            func()
 	stopBackend         func() error
-	validateLibrary     func(destination, binary string) error
-	migrateLibrary      func(source, destination, binary string) error
+	validateLibrary     func(destination string) error
+	migrateLibrary      func(source, destination string) error
 	saveLibrary         func(userData, destination string) error
 	flush               func(win *mygo.Window) flushResult
 	confirmFlushFailure func(win *mygo.Window, detail string) bool // true = continue exit
@@ -58,14 +54,13 @@ type appState struct {
 	mu               sync.Mutex
 	desktop          *Desktop
 	server           *localServer
-	recovery         *recoveryServer
+	recovery         bool
 	citation         *citationService
 	diagnostics      *diagnosticLogs
 	startup          *mygo.Window
 	window           *mygo.Window
 	paths            runtimePaths
-	pageURL          string
-	token            string
+	pageReady        bool
 	opening          bool
 	closing          bool
 	flushed          bool
@@ -181,38 +176,17 @@ func allowPagePermission(req mygo.PermissionRequest, allowedOrigin string) bool 
 	return true
 }
 
-// hostedDevURL mirrors mygo: a leftover MYGO_DEV_URL is ignored outside dev.
-func hostedDevURL() string {
-	if !mygo.IsDev() {
-		return ""
-	}
-	return os.Getenv("MYGO_DEV_URL")
-}
-
-func hostedPageOrigin() string {
-	if dev := hostedDevURL(); dev != "" {
-		return originOf(dev)
-	}
-	return "mygo://localhost"
-}
-
-func attachFrontend(web string) error {
-	if hostedDevURL() != "" {
-		return nil
-	}
-	index := filepath.Join(web, "index.html")
-	if _, err := os.Stat(index); err != nil {
-		return fmt.Errorf("缺少前端页面 %s: %w", index, err)
-	}
-	mygo.SetFrontend(os.DirFS(web))
-	return nil
-}
-
 func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	if err := mygo.Protocol.Handle(pageScheme, pages); err != nil {
+		log.Fatal(err)
+	}
+	// Go requests of the library service follow the proxy chosen in settings.
+	http.DefaultTransport.(*http.Transport).Proxy = runtimeenv.Proxy
 	mygo.Bind(state.desktop)
+	mygo.Intercept(recordDesktopCall)
 	mygo.App.OnOpenURL(func(raw string) {
 		target := parseNeoReadLink(raw)
 		if target == nil {
@@ -378,11 +352,14 @@ func (s *appState) start() error {
 	if err != nil {
 		return err
 	}
-	if err := attachFrontend(paths.web); err != nil {
+	renderer, err := rendererFiles(paths.web, paths.packaged)
+	if err != nil {
 		return err
 	}
+	pages.setAssets(rendererHandler(renderer))
 	diagnostics := newDiagnosticLogs(paths.logs)
 	diagnostics.record("desktop.start", "")
+	recorder := openServerLogs(paths, diagnostics)
 	s.mu.Lock()
 	s.diagnostics = diagnostics
 	s.paths = paths
@@ -435,7 +412,7 @@ func (s *appState) start() error {
 				cancel()
 				return nil
 			}
-			result, err := migrateReaderData(ctx, paths.server, paths.appData, paths.userData, diagnostics)
+			result, err := migrateReaderData(ctx, paths.appData, paths.userData, diagnostics)
 			cancel()
 			s.mu.Lock()
 			s.migrationCancel = nil
@@ -471,58 +448,52 @@ func (s *appState) start() error {
 	s.desktop.proxy = proxy
 	s.desktop.mu.Unlock()
 
+	applyProxy(proxy.active)
 	if paths.libraryWarn != "" {
-		recovery, err := startLibraryRecoveryServer(paths.web)
-		if err != nil {
-			return err
-		}
 		s.mu.Lock()
-		s.recovery = recovery
-		s.pageURL = recovery.url
-		s.token = ""
+		s.recovery = true
+		s.pageReady = true
 		s.mu.Unlock()
 		s.desktop.configure(paths, nil)
 		return s.openMainWindow()
 	}
 
-	server, err := startServer(paths, diagnostics)
+	runtimeenv.Default = runtimeenv.New(true)
+	server, err := startServer(paths, diagnostics, recorder)
 	if err != nil {
 		return err
 	}
-	network := map[string]any{}
+	network := map[string]*string{}
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
 		if value := proxy.env[key]; value != "" {
-			network[key] = value
+			network[key] = &value
 		} else {
 			network[key] = nil
 		}
 	}
-	if err := server.postJSON("/api/desktop-runtime/network", network); err != nil {
+	if err := runtimeenv.Default.Apply("network", network); err != nil {
 		diagnostics.record("startup.network_delivery_failed", err.Error())
 	}
-	preload, err := preloadScript(startupAppearance{}, server.token, server.url)
-	if err != nil {
-		_ = server.stop()
-		return err
-	}
-	citation := startCitationService(server.url, server.token, preload)
+	pages.attach(server)
+	citation := startCitationService(server)
 	s.mu.Lock()
 	if s.quitting || s.quitRequested {
 		s.mu.Unlock()
 		citation.stop()
+		pages.attach(nil)
 		_ = server.stop()
 		return nil
 	}
 	s.server = server
 	s.citation = citation
-	s.pageURL = server.url
-	s.token = server.token
+	s.pageReady = true
 	pending := append([]string{}, s.pending...)
 	s.pending = nil
 	s.mu.Unlock()
 	s.desktop.configure(paths, citation)
 	go s.watchServer(server)
 	if err := s.openMainWindow(); err != nil {
+		pages.attach(nil)
 		_ = server.stop()
 		return err
 	}
@@ -552,6 +523,7 @@ func (s *appState) stopBackendForLibraryChange() error {
 		citation.stop()
 	}
 	if server != nil {
+		pages.attach(nil)
 		return server.stop()
 	}
 	return nil
@@ -562,11 +534,9 @@ func (s *appState) shutdown() {
 	cancelMigration := s.migrationCancel
 	citation := s.citation
 	server := s.server
-	recovery := s.recovery
 	s.migrationCancel = nil
 	s.citation = nil
 	s.server = nil
-	s.recovery = nil
 	s.quitting = true
 	s.mu.Unlock()
 	s.desktop.mu.Lock()
@@ -582,10 +552,8 @@ func (s *appState) shutdown() {
 		citation.stop()
 	}
 	if server != nil {
+		pages.attach(nil)
 		_ = server.stop()
-	}
-	if recovery != nil {
-		recovery.stop()
 	}
 }
 
@@ -629,16 +597,14 @@ func (s *appState) watchServer(server *localServer) {
 
 func (s *appState) openMainWindow() error {
 	s.mu.Lock()
-	if s.window != nil || s.opening || s.pageURL == "" || s.quitting || s.quitRequested || s.restartRequested {
+	if s.window != nil || s.opening || !s.pageReady || s.quitting || s.quitRequested || s.restartRequested {
 		s.mu.Unlock()
 		return nil
 	}
 	s.opening = true
 	s.flushed = false
 	s.closing = false
-	pageURL := s.pageURL
-	token := s.token
-	recovery := s.recovery != nil
+	recovery := s.recovery
 	server := s.server
 	paths := s.paths
 	s.mu.Unlock()
@@ -654,26 +620,22 @@ func (s *appState) openMainWindow() error {
 	}
 	appearance := appearanceOnly(settings)
 	mygo.Theme.SetSource(themeSource(appearance.Appearance))
-	preload, err := preloadScript(appearance, token, pageURL)
+	preload, err := preloadScript(appearance)
 	if err != nil {
 		return err
 	}
-	origin := originOf(pageURL)
-	target := pageURL + "/"
+	target := pageOrigin + "/"
 	if recovery {
 		target += "?libraryRecovery=1"
-	} else {
-		origin = hostedPageOrigin()
-		target = "/"
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:                "NeoRead",
-		URL:                  target,
-		Width:                1440,
-		Height:               940,
-		MinWidth:             1000,
-		MinHeight:            660,
-		Hidden:               true,
+		Title:          "NeoRead",
+		URL:            target,
+		Width:          1440,
+		Height:         940,
+		MinWidth:       1000,
+		MinHeight:      660,
+		Hidden:         true,
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &mygo.Point{X: 20, Y: 14},
 		BackgroundColor: windowBackground(appearance.Appearance, appearancePalettes{
@@ -682,19 +644,19 @@ func (s *appState) openMainWindow() error {
 			SystemDarkContrast: appearance.SystemDarkContrast,
 		}, mygo.Theme.IsDark()),
 		Page: mygo.PageOptions{
-			PreloadScript:  preload,
-			TrustedOrigins: []string{origin},
+			PreloadScript: preload,
 		},
 	})
+	pages.allow(win)
 	win.Page().SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		return allowPagePermission(req, origin)
+		return allowPagePermission(req, pageOrigin)
 	})
 	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions {
 		return nil
 	})
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
 		parsed, err := url.Parse(e.URL)
-		if err != nil || parsed.Scheme+"://"+parsed.Host != origin {
+		if err != nil || parsed.Scheme+"://"+parsed.Host != pageOrigin {
 			e.PreventDefault()
 		}
 	})
@@ -711,13 +673,14 @@ func (s *appState) openMainWindow() error {
 		}
 		win.Show()
 		if migration != nil {
-			go promptLegacyCleanup(win, pathsSnapshot.server, pathsSnapshot.appData, pathsSnapshot.userData, *migration)
+			go promptLegacyCleanup(win, pathsSnapshot.appData, pathsSnapshot.userData, *migration)
 		}
 	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		s.handleClose(e)
 	})
 	win.OnClosed(func() {
+		pages.forget(win)
 		s.mu.Lock()
 		if s.window == win {
 			s.window = nil
@@ -737,16 +700,14 @@ func (s *appState) openMainWindow() error {
 	return nil
 }
 
-func preloadScript(appearance startupAppearance, token, apiBase string) (string, error) {
+func preloadScript(appearance startupAppearance) (string, error) {
 	payload, err := json.Marshal(appearance)
 	if err != nil {
 		return "", err
 	}
-	host, err := json.Marshal(map[string]string{"token": token, "apiBase": apiBase})
-	if err != nil {
-		return "", err
-	}
-	return "window.__NEOREAD_STARTUP_APPEARANCE__=" + string(payload) + ";\nwindow.neoreadHost = " + string(host) + ";\n" + preloadJS, nil
+	// The renderer's desktop bridge is the generated client in apps/web; the
+	// page only needs the appearance to paint its first frame.
+	return "window.__NEOREAD_STARTUP_APPEARANCE__=" + string(payload) + ";", nil
 }
 
 func (s *appState) handleClose(e *mygo.CloseEvent) {
@@ -769,7 +730,7 @@ func (s *appState) handleClose(e *mygo.CloseEvent) {
 		s.quitRequested = true
 	}
 	win := s.window
-	recovery := s.recovery != nil
+	recovery := s.recovery
 	hasPendingMove := s.pendingMove != nil
 	shouldExit := s.quitRequested || s.restartRequested
 	s.mu.Unlock()
@@ -803,7 +764,7 @@ func (s *appState) executePendingLibraryMove(move *pendingLibraryMove, win *mygo
 	if move.existing {
 		if stopErr := hooks.stopBackend(); stopErr != nil {
 			err = stopErr
-		} else if valErr := hooks.validateLibrary(move.destination, move.binary); valErr != nil {
+		} else if valErr := hooks.validateLibrary(move.destination); valErr != nil {
 			err = valErr
 		} else {
 			err = hooks.saveLibrary(move.userData, move.destination)
@@ -811,7 +772,7 @@ func (s *appState) executePendingLibraryMove(move *pendingLibraryMove, win *mygo
 	} else {
 		if stopErr := hooks.stopBackend(); stopErr != nil {
 			err = stopErr
-		} else if migErr := hooks.migrateLibrary(move.source, move.destination, move.binary); migErr != nil {
+		} else if migErr := hooks.migrateLibrary(move.source, move.destination); migErr != nil {
 			err = migErr
 		} else {
 			err = hooks.saveLibrary(move.userData, move.destination)

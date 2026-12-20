@@ -10,11 +10,13 @@ coverage/
 AGENTS.local.md
 apps/web/public/pdf-assets/
 
-apps/macos/.mygo/
-apps/macos/build/
-apps/macos/dist/
-apps/macos/resources/darwin-arm64/
-apps/macos/resources/darwin-amd64/
+apps/server/cmd/neoread-macos/.mygo/
+apps/server/cmd/neoread-macos/build/
+apps/server/cmd/neoread-macos/dist/
+apps/server/cmd/neoread-macos/resources/darwin-arm64/
+apps/server/cmd/neoread-macos/resources/darwin-amd64/
+apps/server/cmd/neoread-macos/web/*
+!apps/server/cmd/neoread-macos/web/.gitkeep
 apps/desktop/staging/
 apps/processor/models/
 apps/processor/pdfium/

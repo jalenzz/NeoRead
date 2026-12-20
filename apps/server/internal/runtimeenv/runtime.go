@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -116,6 +117,19 @@ func networkEnvironment(values map[string]*string, windows bool) map[string]*str
 	return out
 }
 
+var systemProxy atomic.Pointer[func(*url.URL) *url.URL]
+
+// SetSystemProxy makes Proxy ask resolver, the operating system's proxy
+// settings for a URL (including PAC scripts), instead of the environment.
+// nil returns to the environment.
+func SetSystemProxy(resolver func(*url.URL) *url.URL) {
+	if resolver == nil {
+		systemProxy.Store(nil)
+		return
+	}
+	systemProxy.Store(&resolver)
+}
+
 func Proxy(request *http.Request) (*url.URL, error) {
 	host := request.URL.Hostname()
 	if host == "localhost" || net.ParseIP(host).IsLoopback() {
@@ -123,6 +137,9 @@ func Proxy(request *http.Request) (*url.URL, error) {
 	}
 	if err := Default.wait(request.Context(), Default.network); err != nil {
 		return nil, err
+	}
+	if resolver := systemProxy.Load(); resolver != nil {
+		return (*resolver)(request.URL), nil
 	}
 	// Avoid net/http's process-wide environment cache before desktop discovery.
 	return httpproxy.FromEnvironment().ProxyFunc()(request.URL)

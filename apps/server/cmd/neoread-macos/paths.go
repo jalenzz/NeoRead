@@ -12,7 +12,6 @@ import (
 
 type runtimePaths struct {
 	root            string
-	server          string
 	web             string
 	agent           string
 	processor       string
@@ -112,18 +111,17 @@ func lookNode() (string, error) {
 	return path, nil
 }
 
+// packagedRuntime describes an app built by `mygo build`: the renderer is
+// embedded, and the helpers come from the platform resources.
 func packagedRuntime(resources string) (runtimePaths, bool) {
-	server := filepath.Join(resources, "bin", "neoread-server")
-	if _, err := os.Stat(server); err != nil {
+	node := filepath.Join(resources, "bin", "node")
+	if _, err := os.Stat(node); err != nil {
 		return runtimePaths{}, false
 	}
-	node := filepath.Join(resources, "bin", "node")
 	if override := os.Getenv("NEOREAD_NODE"); override != "" {
 		node = override
 	}
 	return runtimePaths{
-		server:       server,
-		web:          filepath.Join(resources, "web"),
 		agent:        filepath.Join(resources, "agent", "dist", "main.mjs"),
 		processor:    filepath.Join(resources, "processor", "main.mjs"),
 		citePlugin:   filepath.Join(resources, "cite-plugins"),
@@ -141,7 +139,7 @@ func resolveRuntime(defaultUserData, defaultLogs string) (runtimePaths, error) {
 			paths = packaged
 		}
 	}
-	if paths.server == "" {
+	if !paths.packaged {
 		cwd, _ := os.Getwd()
 		exe, _ := os.Executable()
 		root, err := findRepoRoot(cwd, filepath.Dir(exe))
@@ -154,7 +152,6 @@ func resolveRuntime(defaultUserData, defaultLogs string) (runtimePaths, error) {
 		}
 		paths = runtimePaths{
 			root:       root,
-			server:     filepath.Join(root, "apps", "desktop", "bin", "neoread-server"),
 			web:        filepath.Join(root, "apps", "web", "dist"),
 			agent:      filepath.Join(root, "apps", "agent", "dist", "main.mjs"),
 			processor:  filepath.Join(root, "apps", "processor", "dist", "main.mjs"),
@@ -172,7 +169,7 @@ func resolveRuntime(defaultUserData, defaultLogs string) (runtimePaths, error) {
 	paths.appData = appData
 	paths.userData = userData
 	logs := filepath.Join(userData, "logs")
-	for _, path := range []string{paths.server, paths.web, paths.agent, paths.processor, paths.node} {
+	for _, path := range []string{paths.agent, paths.processor, paths.node} {
 		if _, err := os.Stat(path); err != nil {
 			return runtimePaths{}, fmt.Errorf("缺少运行文件 %s", path)
 		}
@@ -208,8 +205,4 @@ func developmentApp() bool {
 		return false
 	}
 	return strings.Contains(exe, string(filepath.Separator)+".mygo"+string(filepath.Separator)+"dev"+string(filepath.Separator))
-}
-
-func originOf(raw string) string {
-	return strings.TrimRight(raw, "/")
 }

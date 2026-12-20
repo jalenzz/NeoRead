@@ -10,7 +10,7 @@
 
 ## How to get to it (user POV)
 
-- On a checkout with `apps/macos`, run `pnpm dev:macos`.
+- On a checkout with `apps/server/cmd/neoread-macos`, run `pnpm dev:macos`.
 - Open `Attention Is All You Need` from the papers library.
 - Switch to the books library, add sample documents if the library is empty, and open the sample EPUB.
 

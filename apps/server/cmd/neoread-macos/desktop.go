@@ -27,7 +27,6 @@ type Desktop struct {
 	library                string
 	libraryWarning         string
 	userData               string
-	binary                 string
 	installation           string
 	cli                    string
 	packaged               bool
@@ -78,7 +77,6 @@ func (d *Desktop) configure(paths runtimePaths, citation *citationService) {
 	d.library = paths.library
 	d.libraryWarning = paths.libraryWarn
 	d.userData = paths.userData
-	d.binary = paths.server
 	d.installation = paths.installation
 	d.cli = paths.cli
 	d.packaged = paths.packaged
@@ -337,7 +335,6 @@ func (d *Desktop) ImportLibrary() (bool, error) {
 	d.choosing = true
 	window := d.window
 	userData := d.userData
-	binary := d.binary
 	installation := d.installation
 	current := d.library
 	recovery := d.libraryWarning != ""
@@ -367,7 +364,7 @@ func (d *Desktop) ImportLibrary() (bool, error) {
 			return false, nil
 		}
 	}
-	if err := validateLibraryDirectory(destination, binary); err != nil {
+	if err := validateLibraryDirectory(destination); err != nil {
 		return false, err
 	}
 	answer, err := mygo.Dialog.Message(mygo.MessageOptions{
@@ -392,7 +389,6 @@ func (d *Desktop) ImportLibrary() (bool, error) {
 		destination: destination,
 		existing:    true,
 		userData:    userData,
-		binary:      binary,
 		resolve: func(ok bool) {
 			select {
 			case done <- ok:
@@ -473,7 +469,6 @@ func (d *Desktop) MoveLibrary() (bool, error) {
 	d.choosing = true
 	window := d.window
 	userData := d.userData
-	binary := d.binary
 	installation := d.installation
 	source := d.library
 	d.mu.Unlock()
@@ -520,7 +515,6 @@ func (d *Desktop) MoveLibrary() (bool, error) {
 		source:      source,
 		destination: destination,
 		userData:    userData,
-		binary:      binary,
 		resolve: func(ok bool) {
 			select {
 			case done <- ok:
@@ -606,12 +600,11 @@ func (d *Desktop) SaveProxySettings(settings proxySettings) (proxySettingsState,
 func (d *Desktop) CheckProxy(settings proxySettings) (proxyCheckResult, error) {
 	d.mu.Lock()
 	proxy := d.proxy
-	binary := d.binary
 	d.mu.Unlock()
 	if proxy == nil {
 		return proxyCheckResult{}, fmt.Errorf("代理设置不可用")
 	}
-	return proxy.check(settings, binary)
+	return proxy.check(settings)
 }
 
 func (d *Desktop) Restart() {

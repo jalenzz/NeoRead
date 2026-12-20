@@ -35,18 +35,16 @@ type citationSession struct {
 
 type citationService struct {
 	mu      sync.Mutex
-	url     string
-	token   string
-	preload string
+	server  *localServer
 	cancel  context.CancelFunc
 	current *citationSession
 }
 
 var citationEvent = mygo.NewEvent[citeEvent]("neoread:citation-event")
 
-func startCitationService(serverURL, token, preload string) *citationService {
+func startCitationService(server *localServer) *citationService {
 	ctx, cancel := context.WithCancel(context.Background())
-	service := &citationService{url: serverURL, token: token, preload: preload, cancel: cancel}
+	service := &citationService{server: server, cancel: cancel}
 	go service.loop(ctx)
 	return service
 }
@@ -86,12 +84,11 @@ func (s *citationService) loop(ctx context.Context) {
 }
 
 func (s *citationService) consume(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url+"/api/cite/events", nil)
+	req, err := s.server.request(ctx, http.MethodGet, "/api/cite/events", nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
-	res, err := http.DefaultClient.Do(req)
+	res, err := s.server.client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -167,9 +164,14 @@ func (s *citationService) onEvent(event citeEvent) {
 }
 
 func (s *citationService) open(session *citationSession) {
+	preload, err := preloadScript(startupAppearance{})
+	if err != nil {
+		s.fail(session, "citation.window_failed")
+		return
+	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             "引注",
-		URL:               "/?citationWindow=1",
+		URL:               pageOrigin + "/?citationWindow=1",
 		Width:             740,
 		Height:            740,
 		Hidden:            true,
@@ -184,16 +186,19 @@ func (s *citationService) open(session *citationSession) {
 		AlwaysOnTop:       true,
 		SkipTaskbar:       true,
 		Page: mygo.PageOptions{
-			PreloadScript:        s.preload,
-			TrustedOrigins:       []string{hostedPageOrigin()},
+			PreloadScript:        preload,
 			BackgroundThrottling: mygo.ThrottlingOff,
 		},
 	})
+	pages.allow(win)
 	win.SetVisibleOnAllWorkspaces(true)
 	win.Page().SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) { e.PreventDefault() })
-	win.OnClosed(func() { s.fail(session, "citation.window_closed") })
+	win.OnClosed(func() {
+		pages.forget(win)
+		s.fail(session, "citation.window_closed")
+	})
 	s.mu.Lock()
 	active := s.current == session
 	if active {
@@ -269,14 +274,14 @@ func (s *citationService) destroy(session *citationSession) {
 
 func (s *citationService) finish(transaction, errorText string) error {
 	body, _ := json.Marshal(map[string]any{"activate": true, "error": errorText})
-	req, err := http.NewRequest(http.MethodPost, s.url+"/api/cite/transactions/"+url.PathEscape(transaction)+"/complete", bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := s.server.request(ctx, http.MethodPost, "/api/cite/transactions/"+url.PathEscape(transaction)+"/complete", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 5 * time.Second}
-	res, err := client.Do(req)
+	res, err := s.server.client.Do(req)
 	if err != nil {
 		return err
 	}

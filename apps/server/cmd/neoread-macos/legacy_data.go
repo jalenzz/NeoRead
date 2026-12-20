@@ -8,12 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	"neoread.local/server/internal/neoread"
 )
 
 type readerMigrationState struct {
@@ -131,21 +130,39 @@ func declineReaderMigration(userData string) error {
 	return nil
 }
 
-func runMigrationCommand(ctx context.Context, binary string, args []string) (readerMigrationState, error) {
-	cmd := exec.CommandContext(ctx, binary, args...)
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
+// runMigration runs a Reader data step in this process. Canceling ctx stops
+// waiting for it; the step itself ends with the process, as the separate
+// migration command did when it was killed.
+func runMigration(ctx context.Context, step func() (*neoread.ReaderMigration, error)) (readerMigrationState, error) {
+	type outcome struct {
+		result *neoread.ReaderMigration
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				done <- outcome{err: fmt.Errorf("迁移尚未完成")}
+			}
+		}()
+		result, err := step()
+		done <- outcome{result, err}
+	}()
+	var out outcome
+	select {
+	case out = <-done:
+	case <-ctx.Done():
+		return readerMigrationState{}, ctx.Err()
+	}
+	if out.err != nil {
+		return readerMigrationState{}, out.err
+	}
+	data, err := json.Marshal(out.result)
 	if err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		return readerMigrationState{}, fmt.Errorf("%s", detail)
+		return readerMigrationState{}, err
 	}
 	var result readerMigrationState
-	if err := json.Unmarshal([]byte(stdout.String()), &result); err != nil {
+	if err := json.Unmarshal(data, &result); err != nil {
 		return readerMigrationState{}, fmt.Errorf("迁移尚未完成")
 	}
 	if result.Status != "completed" && result.Status != "not-needed" {
@@ -154,17 +171,13 @@ func runMigrationCommand(ctx context.Context, binary string, args []string) (rea
 	return result, nil
 }
 
-func migrateReaderData(ctx context.Context, binary, appData, userData string, diagnostics *diagnosticLogs) (readerMigrationState, error) {
+func migrateReaderData(ctx context.Context, appData, userData string, diagnostics *diagnosticLogs) (readerMigrationState, error) {
 	started := time.Now()
 	diagnostics.record("migration.start", "")
-	args := []string{
-		"--migrate-reader-data", filepath.Join(appData, "Reader"),
-		"--data", userData,
-	}
-	if diagnostics != nil {
-		args = append(args, "--logs", diagnostics.directory, "--session", diagnostics.session)
-	}
-	result, err := runMigrationCommand(ctx, binary, args)
+	source := filepath.Join(appData, "Reader")
+	result, err := runMigration(ctx, func() (*neoread.ReaderMigration, error) {
+		return neoread.MigrateReaderData(source, userData)
+	})
 	durationMs := time.Since(started).Milliseconds()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -205,7 +218,7 @@ func confirmReaderMigrationDialog(parent *mygo.Window, resume bool) bool {
 	return err == nil && answer.Button == 0
 }
 
-func promptLegacyCleanup(parent *mygo.Window, binary, appData, userData string, migration readerMigrationState) {
+func promptLegacyCleanup(parent *mygo.Window, appData, userData string, migration readerMigrationState) {
 	if migration.Status != "completed" || migration.LegacyCleanup == nil || migration.LegacyCleanup.Status != "pending" {
 		return
 	}
@@ -230,10 +243,8 @@ func promptLegacyCleanup(parent *mygo.Window, binary, appData, userData string, 
 	if answer.Button == 1 {
 		action = "delete"
 	}
-	if _, err := runMigrationCommand(context.Background(), binary, []string{
-		"--cleanup-reader-data", action,
-		"--reader-data", source,
-		"--data", userData,
+	if _, err := runMigration(context.Background(), func() (*neoread.ReaderMigration, error) {
+		return neoread.CleanupReaderData(source, userData, action)
 	}); err != nil {
 		_, _ = mygo.Dialog.Message(mygo.MessageOptions{
 			Parent:  parent,

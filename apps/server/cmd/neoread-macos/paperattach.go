@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,12 +85,11 @@ func openPaperAttachment(server *localServer, cacheDir, documentID, attachmentID
 }
 
 func downloadAttachment(server *localServer, path, destination string) error {
-	req, err := http.NewRequest(http.MethodGet, server.url+path, nil)
+	req, err := server.request(context.Background(), http.MethodGet, path, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+server.token)
-	res, err := http.DefaultClient.Do(req)
+	res, err := server.client.Do(req)
 	if err != nil {
 		return err
 	}

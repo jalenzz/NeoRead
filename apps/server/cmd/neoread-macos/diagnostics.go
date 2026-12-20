@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/egoist/mygo"
 )
 
 type diagnosticLogs struct {
@@ -273,4 +276,28 @@ func (d *diagnosticLogs) settingsSnapshot() map[string]any {
 		out[key] = value
 	}
 	return out
+}
+
+// recordDesktopCall records failed and slow calls of the renderer to the
+// Desktop service. Arguments never enter the log: they carry paths, titles
+// and document text.
+func recordDesktopCall(ctx context.Context, call mygo.CallInfo, next func(context.Context) (any, error)) (any, error) {
+	if !strings.HasPrefix(call.Method, "Desktop.") {
+		return next(ctx)
+	}
+	started := time.Now()
+	value, err := next(ctx)
+	elapsed := time.Since(started).Milliseconds()
+	if err == nil && elapsed < 2000 {
+		return value, err
+	}
+	state.mu.Lock()
+	logs := state.diagnostics
+	state.mu.Unlock()
+	level, status := "warn", "slow"
+	if err != nil {
+		level, status = "error", "failed"
+	}
+	logs.recordEntry("desktop", level, "desktop.call", "", map[string]any{"method": call.Method, "status": status, "durationMs": elapsed})
+	return value, err
 }

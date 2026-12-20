@@ -10,9 +10,9 @@ Drive NeoRead the way a user does. Read [features/README.md](features/README.md)
 Two launch paths are first-class:
 
 1. `pnpm dev` serves the React UI at `http://127.0.0.1:5173` and the API at `127.0.0.1:17840`. Library: `<repo>/.neoread`.
-2. `pnpm dev:macos` starts the mygo shell in `apps/macos`. The window loads the local Go service on a random loopback port. Library: mygo `PathUserData/library`.
+2. `pnpm dev:macos` starts the mygo app in `apps/server/cmd/neoread-macos`. The library service runs in the same process; the window loads the reader from `mygo://localhost/` and calls the API on that origin without a token. Library: mygo `PathUserData/library`.
 
-Use path 2 on a checkout that has `apps/macos`. Use path 1 on `main` and other checkouts without the shell. `pnpm desktop` is the Electron window and is not the default here. `apps/desktop/bin/neoread` is a CLI client for side-effect checks.
+Use path 2 on a checkout that has `apps/server/cmd/neoread-macos`. Use path 1 on `main` and other checkouts without the shell. `pnpm desktop` is the Electron window and is not the default here. `apps/desktop/bin/neoread` is a CLI client for side-effect checks.
 
 `pnpm dev` binds fixed ports `5173` and `17840`. Two `pnpm dev` instances cannot run side by side. If those ports are taken, stop. Do not attach to a session you did not start.
 
@@ -36,7 +36,7 @@ macOS mygo path:
 .cursor/skills/verify-neoread/scripts/control-neoread launch --macos
 ```
 
-The helper runs `pnpm dev:macos`, waits for the automation socket, opens the mygo window, and waits until the page has `window.neoreadDesktop`, a `http://127.0.0.1:` URL, and a session token. Ready means the window loaded the local Go service.
+The helper runs `pnpm dev:macos`, waits for the automation socket, opens the mygo window, and waits until the page has `window.neoreadDesktop` and a `mygo://localhost/` URL, then reads the loopback URL and token from the library's `server.json` for side-effect checks. Ready means the window loaded the reader and the library is open.
 
 Empty libraries seed the papers library with `Attention Is All You Need`. First launch may download the layout model and PDFium. The helper waits up to 300 seconds.
 
@@ -54,7 +54,7 @@ Install the mygo driver for the pinned shell version:
 go install github.com/egoist/mygo/plugins/automation/cmd/mygo-automation@v1.0.0-beta.14
 ```
 
-In `apps/macos`, `go tool mygo skills` must report MyGo `1.0.0-beta.14`. Drive the running shell with `mygo-automation`, not Chrome.
+In `apps/server/cmd/neoread-macos`, `go tool mygo skills` must report MyGo `1.0.0-beta.14`. Drive the running shell with `mygo-automation`, not Chrome.
 
 Teardown is `cleanup` below.
 

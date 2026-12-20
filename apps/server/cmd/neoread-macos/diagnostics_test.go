@@ -4,12 +4,10 @@ import (
 	"archive/zip"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestDiagnosticExportIncludesLogsAndOmitsLibraryFiles(t *testing.T) {
@@ -203,28 +201,16 @@ func TestDiagnosticSettingsSnapshotIsAllowlistedAndExported(t *testing.T) {
 	}
 }
 
-func TestServerStopRecordsFailureWhenKilled(t *testing.T) {
-	previous := serverStopTimeout
-	serverStopTimeout = 50 * time.Millisecond
-	defer func() { serverStopTimeout = previous }()
-	dir := t.TempDir()
-	logs := newDiagnosticLogs(dir)
-	cmd := exec.Command("/bin/sleep", "30")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
+func TestServerStopClosesTheLibrary(t *testing.T) {
+	local := testLocalServer(t)
+	root := local.rt.Server.Store.Root
+	if err := local.stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(root, "server.json")); !os.IsNotExist(err) {
+		t.Fatal("server.json must be removed on stop")
 	}
-	server := &localServer{cmd: cmd, stdin: stdin, done: make(chan struct{}), logs: logs}
-	go func() {
-		server.exitErr = cmd.Wait()
-		close(server.done)
-	}()
-	_ = server.stop()
-	data, err := os.ReadFile(filepath.Join(dir, "desktop-"+logs.session+".jsonl"))
-	if err != nil || !strings.Contains(string(data), `"event":"server.stop_failed"`) || !strings.Contains(string(data), `"level":"warn"`) {
-		t.Fatalf("missing server.stop_failed: %s %v", data, err)
+	if err := local.wait(); err != nil {
+		t.Fatal(err)
 	}
 }

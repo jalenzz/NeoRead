@@ -6,10 +6,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const macos = join(root, "apps/macos");
+const macos = join(root, "apps/server/cmd/neoread-macos");
 const socket = join(tmpdir(), `neoread-macos-test-${process.pid}.sock`);
 const required = [
-  join(root, "apps/desktop/bin/neoread-server"),
   join(root, "apps/web/dist/index.html"),
   join(root, "apps/agent/dist/main.mjs"),
   join(root, "apps/processor/dist/main.mjs"),
@@ -91,11 +90,9 @@ try {
   await automation(["open", "--socket", socket]);
   const hosted = await waitFor("reader window", async () => {
     const page = await evaluate(
-      `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, apiBase: window.neoreadHost?.apiBase || "", hasToken: !!window.neoreadHost?.token, text: document.body.innerText.slice(0, 80)})`,
+      `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, host: "neoreadHost" in window, storedToken: sessionStorage.getItem("neoread-session") || "", text: document.body.innerText.slice(0, 80)})`,
     );
-    return page.desktop && page.href.startsWith("mygo://localhost/") && page.apiBase.startsWith("http://127.0.0.1:") && page.hasToken
-      ? page
-      : null;
+    return page.desktop && page.href.startsWith("mygo://localhost/") ? page : null;
   }, 60000);
 
   await evaluate(`
@@ -113,6 +110,10 @@ try {
       return true;
     })()
   `);
+
+  if (hosted.host || hosted.storedToken) {
+    throw new Error("页面不应持有 token: " + JSON.stringify(hosted));
+  }
 
   const library = await evaluate(`window.neoreadDesktop.libraryLocation()`);
   if (!library) throw new Error("书库位置为空");
@@ -206,25 +207,21 @@ try {
     throw new Error("PDF 未渲染出页面和文本层: " + JSON.stringify(pdf));
   }
 
-  const crossOrigin = await evaluate(`
+  const sameOrigin = await evaluate(`
     (async () => {
-      const base = window.neoreadHost?.apiBase || "";
-      const token = window.neoreadHost?.token || sessionStorage.getItem("neoread-session");
-      const docsRes = await fetch(base + "/api/documents", {
-        headers: { Authorization: "Bearer " + token },
-      });
+      const docsRes = await fetch("/api/documents");
       if (!docsRes.ok) throw new Error("读取文档列表失败 " + docsRes.status);
       const docs = await docsRes.json();
       const paper = docs.find((item) => item.type === "pdf");
-      if (!paper) throw new Error("未找到用于跨源测试的 PDF 论文");
+      if (!paper) throw new Error("未找到用于同源测试的 PDF 论文");
+      const id = encodeURIComponent(paper.id);
 
-      // 1) Cross-origin XMLHttpRequest attachment upload, download, and cleanup.
+      // 1) XMLHttpRequest attachment upload, download and cleanup, same origin.
       const payloadText = "neoread-xhr-shell-test-" + Date.now();
       const uploadFile = new File([payloadText], "shell-test-attachment.txt", { type: "text/plain" });
       const uploaded = await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open("POST", base + "/api/documents/" + encodeURIComponent(paper.id) + "/attachments");
-        xhr.setRequestHeader("Authorization", "Bearer " + token);
+        xhr.open("POST", "/api/documents/" + id + "/attachments");
         xhr.onload = () => {
           if (xhr.status < 200 || xhr.status >= 300) {
             reject(new Error("XHR 附件上传失败 " + xhr.status + " " + xhr.responseText));
@@ -242,35 +239,43 @@ try {
         xhr.send(form);
       });
       if (!uploaded?.id) throw new Error("XHR 附件上传未返回 id");
-      const attachmentPath =
-        base +
-        "/api/documents/" +
-        encodeURIComponent(paper.id) +
-        "/attachments/" +
-        encodeURIComponent(uploaded.id);
+      const attachmentPath = "/api/documents/" + id + "/attachments/" + encodeURIComponent(uploaded.id);
       let downloadedText = "";
       try {
-        const fileRes = await fetch(attachmentPath + "/file", {
-          headers: { Authorization: "Bearer " + token },
-        });
-        if (!fileRes.ok) throw new Error("读取跨源附件失败 " + fileRes.status);
+        const fileRes = await fetch(attachmentPath + "/file");
+        if (!fileRes.ok) throw new Error("读取附件失败 " + fileRes.status);
         downloadedText = await fileRes.text();
       } finally {
-        const removed = await fetch(attachmentPath, {
-          method: "DELETE",
-          headers: { Authorization: "Bearer " + token },
-        });
-        if (!removed.ok) throw new Error("清理跨源附件失败 " + removed.status);
+        const removed = await fetch(attachmentPath, { method: "DELETE" });
+        if (!removed.ok) throw new Error("清理附件失败 " + removed.status);
       }
 
-      // 2) Cross-origin /pub/ image decode under the hosted page's CSP.
-      const coverUrl =
-        base +
-        "/pub/" +
-        encodeURIComponent(token) +
-        "/" +
-        encodeURIComponent(paper.id) +
-        "/neoread-cover";
+      // 2) The original PDF answers range requests through the scheme.
+      const ranged = await fetch("/pub/app/" + id + "/original.pdf", { headers: { Range: "bytes=0-1023" } });
+      const range = { status: ranged.status, contentRange: ranged.headers.get("Content-Range") || "", bytes: (await ranged.arrayBuffer()).byteLength };
+
+      // 3) Server-sent events arrive before the stream ends.
+      const stream = new AbortController();
+      const firstEvent = await Promise.race([
+        fetch("/api/documents/" + id + "/annotations/stream", { signal: stream.signal }).then(async (res) => {
+          const reader = res.body.getReader();
+          const { value } = await reader.read();
+          return new TextDecoder().decode(value || new Uint8Array());
+        }),
+        new Promise((resolve) => setTimeout(() => resolve(""), 5000)),
+      ]);
+      stream.abort();
+
+      // 4) The CSP keeps connections on the app's own origin.
+      let blocked = false;
+      try {
+        await fetch("https://example.com/", { mode: "no-cors" });
+      } catch {
+        blocked = true;
+      }
+
+      // 5) Publication images load with the page capability, not the token.
+      const coverUrl = "/pub/app/" + id + "/neoread-cover";
       const existingCover = await fetch(coverUrl);
       if (!existingCover.ok) {
         const canvas = document.querySelector("canvas");
@@ -282,12 +287,9 @@ try {
             0.8,
           ),
         );
-        const saved = await fetch(base + "/api/documents/" + encodeURIComponent(paper.id) + "/cover", {
+        const saved = await fetch("/api/documents/" + id + "/cover", {
           method: "PUT",
-          headers: {
-            Authorization: "Bearer " + token,
-            "Content-Type": "image/jpeg",
-          },
+          headers: { "Content-Type": "image/jpeg" },
           body: jpeg,
         });
         if (!saved.ok) throw new Error("上传 PDF 封面失败 " + saved.status);
@@ -309,7 +311,7 @@ try {
         };
         img.onerror = () => {
           cleanup();
-          reject(new Error("跨源 /pub/ 封面图片加载失败: " + coverSrc));
+          reject(new Error("/pub/ 封面图片加载失败: " + coverSrc));
         };
         document.body.appendChild(img);
         img.src = coverSrc;
@@ -317,37 +319,40 @@ try {
 
       return JSON.stringify({
         xhrUpload: { id: uploaded.id, matched: downloadedText === payloadText },
+        range,
+        firstEvent: firstEvent.slice(0, 40),
+        cspBlocked: blocked,
         pubImage: image,
       });
     })()
   `);
   if (
-    !crossOrigin.xhrUpload?.id ||
-    !crossOrigin.xhrUpload?.matched ||
-    !crossOrigin.pubImage?.complete ||
-    !(crossOrigin.pubImage?.naturalWidth > 0) ||
-    !(crossOrigin.pubImage?.naturalHeight > 0) ||
-    !crossOrigin.pubImage?.src?.startsWith("http://127.0.0.1:")
+    !sameOrigin.xhrUpload?.id ||
+    !sameOrigin.xhrUpload?.matched ||
+    sameOrigin.range?.status !== 206 ||
+    !sameOrigin.range?.contentRange?.startsWith("bytes 0-1023/") ||
+    !sameOrigin.firstEvent?.includes("event: revision") ||
+    !sameOrigin.cspBlocked ||
+    !sameOrigin.pubImage?.complete ||
+    !(sameOrigin.pubImage?.naturalWidth > 0) ||
+    !sameOrigin.pubImage?.src?.startsWith("mygo://localhost/pub/app/")
   ) {
-    throw new Error("跨源 XHR 附件上传或 /pub/ 图片加载失败: " + JSON.stringify(crossOrigin));
+    throw new Error("同源上传、Range、SSE、CSP 或 /pub/ 图片检查失败: " + JSON.stringify(sameOrigin));
   }
 
   const epubImport = await evaluate(`
     (async () => {
-      const base = window.neoreadHost?.apiBase || "";
-      const token = window.neoreadHost?.token || sessionStorage.getItem("neoread-session");
       const sample = await fetch("/samples/the-art-of-reading.epub");
       const blob = await sample.blob();
       const body = new FormData();
       body.append("file", blob, "the-art-of-reading.epub");
       body.append("library", "books");
-      const imported = await fetch(base + "/api/documents", {method: "POST", headers: {Authorization: "Bearer " + token}, body});
+      const imported = await fetch("/api/documents", {method: "POST", body});
       if (!imported.ok) throw new Error("EPUB 导入失败 " + imported.status);
       const doc = await imported.json();
-      const created = await fetch(base + "/api/documents/" + encodeURIComponent(doc.id) + "/annotations", {
+      const created = await fetch("/api/documents/" + encodeURIComponent(doc.id) + "/annotations", {
         method: "POST",
         headers: {
-          Authorization: "Bearer " + token,
           "Content-Type": "application/json",
           "X-NeoRead-Undo-Session": "shell-test-session",
         },
@@ -358,21 +363,20 @@ try {
         }),
       });
       const requestId = created.headers.get("X-NeoRead-Request-ID") || "";
-      if (!created.ok) throw new Error("跨源批注失败 " + created.status);
+      if (!created.ok) throw new Error("批注失败 " + created.status);
       const annotation = await created.json();
-      const deleted = await fetch(base + "/api/documents/" + encodeURIComponent(doc.id) + "/annotations/" + encodeURIComponent(annotation.id), {
+      const deleted = await fetch("/api/documents/" + encodeURIComponent(doc.id) + "/annotations/" + encodeURIComponent(annotation.id), {
         method: "DELETE",
         headers: {
-          Authorization: "Bearer " + token,
           "X-NeoRead-Undo-Session": "shell-test-session",
         },
       });
-      if (!deleted.ok) throw new Error("跨源删除批注失败 " + deleted.status);
+      if (!deleted.ok) throw new Error("删除批注失败 " + deleted.status);
       return JSON.stringify({ id: doc.id, requestId });
     })()
   `);
   if (!epubImport.id || !epubImport.requestId) {
-    throw new Error("跨源批注或 X-NeoRead-Request-ID 暴露失败: " + JSON.stringify(epubImport));
+    throw new Error("批注或 X-NeoRead-Request-ID 读取失败: " + JSON.stringify(epubImport));
   }
 
   const epub = await waitFor("EPUB blocks", async () => {
@@ -413,7 +417,7 @@ try {
     throw new Error("Markdown PDF 导出失败");
   }
 
-  console.log(JSON.stringify({ hosted, library, desktop, pdf, crossOrigin, epubImport, epub, printed }, null, 2));
+  console.log(JSON.stringify({ hosted, library, desktop, pdf, sameOrigin, epubImport, epub, printed }, null, 2));
 } catch (error) {
   console.error(output.slice(-4000));
   throw error;

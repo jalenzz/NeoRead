@@ -100,25 +100,6 @@ type Server struct {
 }
 
 func NewServer(s *Store, token, web string) *Server { return &Server{Store: s, Token: token, Web: web} }
-
-func allowedAPIOrigin(origin, requestHost string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	if u.Scheme == "mygo" && u.Host == "localhost" {
-		return true
-	}
-	return u.Scheme == "http" && (u.Host == requestHost || u.Host == "127.0.0.1:5173" || u.Host == "localhost:5173")
-}
-
-func writeAPICORS(w http.ResponseWriter, origin string) {
-	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-NeoRead-Undo-Session")
-	w.Header().Set("Access-Control-Max-Age", "600")
-	w.Header().Set("Access-Control-Expose-Headers", "Accept-Ranges, Content-Length, Content-Range, Content-Type, X-NeoRead-Request-ID")
-}
 func id() string                                    { b := make([]byte, 16); _, _ = rand.Read(b); return hex.EncodeToString(b) }
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -149,7 +130,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	return true
 }
-func (s *Server) Handler() http.Handler {
+// routes is the business mux shared by the loopback listener and the
+// desktop page handler. It applies no host, origin or token checks.
+func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	if runtimeenv.Default.Enabled() {
 		mux.HandleFunc("POST /api/desktop-runtime/{stage}", func(w http.ResponseWriter, r *http.Request) {
@@ -414,8 +397,17 @@ func (s *Server) Handler() http.Handler {
 		respond(w, 200, v)
 	})
 	mux.HandleFunc("GET /pub/{cap}/{id}/{resource...}", s.resource)
+	return mux
+}
+
+// Handler serves the loopback listener: the command line, the development
+// renderer and, when Web is set, the built renderer. Every API request needs
+// the session token.
+func (s *Server) Handler() http.Handler {
+	mux := s.routes()
+	var assets http.Handler
 	if s.Web != "" {
-		mux.Handle("/", webAssets(s.Web))
+		assets = webAssets(s.Web)
 	}
 	return s.diagnosticHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)
@@ -426,22 +418,14 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 403, "invalid host")
 			return
 		}
-		w.Header().Add("Vary", "Origin")
-		origin := r.Header.Get("Origin")
-		if origin != "" && !allowedAPIOrigin(origin, r.Host) {
-			fail(w, 403, "invalid origin")
-			return
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, e := url.Parse(origin)
+			if e != nil || u.Scheme != "http" || (u.Host != r.Host && u.Host != "127.0.0.1:5173") {
+				fail(w, 403, "invalid origin")
+				return
+			}
 		}
-		if origin != "" {
-			writeAPICORS(w, origin)
-		}
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'")
+		securityHeaders(w)
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
 			provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if subtle.ConstantTimeCompare([]byte(provided), []byte(s.Token)) != 1 {
@@ -449,19 +433,86 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		// Recovery may update queued jobs. Keep mutations from racing recovery;
-		// local reads and independent environment delivery remain available.
-		if s.processingReady != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(r.URL.Path, "/api/") &&
-			r.URL.Path != "/api/settings" && r.URL.Path != "/api/health" &&
-			r.URL.Path != "/api/diagnostics/events" && !strings.HasPrefix(r.URL.Path, "/api/desktop-runtime/") {
-			select {
-			case <-s.processingReady:
-			case <-r.Context().Done():
-				return
-			}
-		}
-		mux.ServeHTTP(w, r)
+		s.serveRoute(mux, assets, w, r)
 	}))
+}
+
+// PageHandler serves the app's own pages from a custom URL scheme of the
+// desktop shell: the renderer, the API and publication resources share one
+// origin. authorize decides whether the page that sent a request is one of the
+// app's windows; such pages carry no token, and capability paths accept
+// pageCapability in place of it.
+func (s *Server) PageHandler(assets http.Handler, authorize func(*http.Request) bool) http.Handler {
+	mux := s.routes()
+	return s.diagnosticHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if authorize == nil || !authorize(r) {
+			fail(w, 403, "invalid page")
+			return
+		}
+		securityHeaders(w)
+		r = r.WithContext(context.WithValue(r.Context(), appPageKey{}, true))
+		s.serveRoute(mux, assets, w, r)
+	}))
+}
+
+type appPageKey struct{}
+
+// pageCapability names publication resources for the app's own pages, which
+// never hold the session token.
+const pageCapability = "app"
+
+func appPage(ctx context.Context) bool {
+	v, _ := ctx.Value(appPageKey{}).(bool)
+	return v
+}
+
+// publicationBase is the capability path prefix for publication resources in
+// HTML sent to the requesting page.
+func (s *Server) publicationBase(ctx context.Context, id string) string {
+	capability := s.Token
+	if appPage(ctx) {
+		capability = pageCapability
+	}
+	return "/pub/" + url.PathEscape(capability) + "/" + url.PathEscape(id) + "/"
+}
+
+func (s *Server) validCapability(r *http.Request) bool {
+	provided := r.PathValue("cap")
+	if appPage(r.Context()) && provided == pageCapability {
+		return true
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.Token)) == 1
+}
+
+// ContentSecurityPolicy is sent with every page and API response.
+const ContentSecurityPolicy = "default-src 'self'; script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data: blob:; frame-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'self'"
+
+func securityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", ContentSecurityPolicy)
+}
+
+// serveRoute applies the gate shared by both entries and dispatches API and
+// publication paths to mux, the rest to the renderer's assets.
+func (s *Server) serveRoute(mux *http.ServeMux, assets http.Handler, w http.ResponseWriter, r *http.Request) {
+	api := strings.HasPrefix(r.URL.Path, "/api/")
+	// Recovery may update queued jobs. Keep mutations from racing recovery;
+	// local reads and independent environment delivery remain available.
+	if s.processingReady != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && api &&
+		r.URL.Path != "/api/settings" && r.URL.Path != "/api/health" &&
+		r.URL.Path != "/api/diagnostics/events" && !strings.HasPrefix(r.URL.Path, "/api/desktop-runtime/") {
+		select {
+		case <-s.processingReady:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if api || strings.HasPrefix(r.URL.Path, "/pub/") || assets == nil {
+		mux.ServeHTTP(w, r)
+		return
+	}
+	assets.ServeHTTP(w, r)
 }
 
 // webAssets serves the built renderer. Chromium only runs an ES module or a
@@ -1072,7 +1123,7 @@ func (s *Server) saveAnnotation(w http.ResponseWriter, r *http.Request) {
 	respond(w, 201, result)
 }
 func (s *Server) resource(w http.ResponseWriter, r *http.Request) {
-	if subtle.ConstantTimeCompare([]byte(r.PathValue("cap")), []byte(s.Token)) != 1 {
+	if !s.validCapability(r) {
 		fail(w, 403, "invalid capability")
 		return
 	}

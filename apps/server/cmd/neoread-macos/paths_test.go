@@ -29,19 +29,6 @@ func TestFindRepoRootWalksParents(t *testing.T) {
 	}
 }
 
-func TestParseReadyLine(t *testing.T) {
-	ready, err := parseReadyLine(`{"url":"http://127.0.0.1:9","token":"abc"}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ready.URL != "http://127.0.0.1:9" || ready.Token != "abc" {
-		t.Fatalf("%+v", ready)
-	}
-	if _, err := parseReadyLine(`{"url":""}`); err == nil {
-		t.Fatal("expected invalid ready line")
-	}
-}
-
 func TestAcceptedImport(t *testing.T) {
 	if !acceptedImport("Paper.PDF", "papers") || acceptedImport("book.epub", "papers") {
 		t.Fatal("papers should accept only pdf")

@@ -1,10 +1,6 @@
 /// <reference types="vite/client" />
 
 interface Window {
-  neoreadHost?: {
-    token: string;
-    apiBase: string;
-  };
   neoreadDesktop?: {
     saveExportFile?: (name: string, bytes: Uint8Array) => Promise<boolean>;
     markdownPDF?: (id: string, html: string) => Promise<Uint8Array>;

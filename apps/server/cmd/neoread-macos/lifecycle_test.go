@@ -2,8 +2,7 @@ package main
 
 import (
 	"errors"
-	"net/http"
-	"net/http/httptest"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -194,7 +193,7 @@ func TestMoveLibraryFlushesBeforeStoppingBackendAndMigrating(t *testing.T) {
 			mu.Unlock()
 			return nil
 		},
-		migrateLibrary: func(source, destination, binary string) error {
+		migrateLibrary: func(source, destination string) error {
 			mu.Lock()
 			steps = append(steps, "migrate:"+source+"->"+destination)
 			mu.Unlock()
@@ -225,7 +224,6 @@ func TestMoveLibraryFlushesBeforeStoppingBackendAndMigrating(t *testing.T) {
 		source:      "/old",
 		destination: "/new",
 		userData:    "/ud",
-		binary:      "/bin/server",
 		resolve:     func(ok bool) { resolved <- ok },
 	}
 	if !s.requestRestart(move) {
@@ -278,7 +276,7 @@ func TestMoveLibraryAbortsOnFlushFailureAndDoesNotTouchBackend(t *testing.T) {
 			t.Error("must not stop backend if flush failed")
 			return nil
 		},
-		migrateLibrary: func(string, string, string) error {
+		migrateLibrary: func(string, string) error {
 			t.Error("must not migrate if flush failed")
 			return nil
 		},
@@ -319,7 +317,7 @@ func TestMoveLibraryFailureNotifiesAndDoesNotSaveNewLocation(t *testing.T) {
 		},
 		flush:       func(*mygo.Window) flushResult { return flushResult{} },
 		stopBackend: func() error { return nil },
-		migrateLibrary: func(string, string, string) error {
+		migrateLibrary: func(string, string) error {
 			return errors.New("no space left")
 		},
 		saveLibrary: func(string, string) error {
@@ -391,36 +389,15 @@ func TestQueueOpenedReopensWindowWhenClosed(t *testing.T) {
 	}
 }
 
-func TestConcurrentLargePaperImportsAreRaceFree(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"code":"large-paper","pages":300,"error":"too large"}`))
-	}))
-	defer srv.Close()
-
-	dir := t.TempDir()
-	pdf := filepath.Join(dir, "big.pdf")
-	if err := os.WriteFile(pdf, []byte("%PDF-1.4"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
+func TestConcurrentLargePaperRecordsAreRaceFree(t *testing.T) {
 	d := newDesktop()
-	local := &localServer{url: srv.URL, token: "tok"}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 5; j++ {
-				res, added, err := local.importPaths([]string{pdf}, "papers", false, "")
-				if err != nil {
-					t.Errorf("importPaths error: %v", err)
-					return
-				}
-				d.mergeLargePapers(added)
-				if len(res.Large) != 1 {
-					t.Errorf("expected 1 large paper, got %+v", res.Large)
-				}
+				d.mergeLargePapers(map[string]string{fmt.Sprintf("%d-%d", i, j): "/tmp/big.pdf"})
 			}
 		}()
 	}
@@ -430,6 +407,29 @@ func TestConcurrentLargePaperImportsAreRaceFree(t *testing.T) {
 	d.mu.Unlock()
 	if count != 40 {
 		t.Fatalf("expected 40 recorded large papers, got %d", count)
+	}
+}
+
+func TestImportPathsRunsInProcess(t *testing.T) {
+	local := testLocalServer(t)
+	dir := t.TempDir()
+	note := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(note, []byte("not a document"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(dir, "broken.pdf")
+	if err := os.WriteFile(broken, []byte("not a pdf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := local.importPaths([]string{note}, "papers", false, "")
+	if err != nil || len(res.Documents) != 0 {
+		t.Fatalf("unsupported files are skipped: %+v %v", res, err)
+	}
+	if _, _, err := local.importPaths([]string{broken}, "papers", false, ""); err == nil {
+		t.Fatal("an invalid PDF must fail to import")
+	}
+	if _, err := os.Stat(broken); err != nil {
+		t.Fatal("the original file must stay in place:", err)
 	}
 }
 
