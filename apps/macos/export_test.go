@@ -53,6 +53,13 @@ func TestCommitExportFileKeepsExistingDestinationOnFailure(t *testing.T) {
 	}
 }
 
+func TestSanitizePrintHTMLRemovesScripts(t *testing.T) {
+	got := sanitizePrintHTML(`<p>译文</p><script>alert(1)</script><img src="x" onerror="alert(2)">`)
+	if got != `<p>译文</p><img src="x">` {
+		t.Fatalf("%s", got)
+	}
+}
+
 func TestSaveExportFileRejectsInvalidNameBeforeDialog(t *testing.T) {
 	if _, err := saveExportFile(nil, "../notes.pdf", []byte("x")); err == nil {
 		t.Fatal("expected invalid name")

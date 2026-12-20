@@ -120,11 +120,15 @@ try {
       const proxy = await window.neoreadDesktop.proxySettings();
       const command = await window.neoreadDesktop.commandLine();
       const links = await window.mygo.call("Desktop.TakeLinks");
+      const plugins = await window.neoreadDesktop.citePlugins();
+      const known = await window.neoreadDesktop.chatFilesKnown(["local-missing"]);
       window.neoreadDesktop.recordDiagnostic({event: "desktop.shell_test", detail: "live"});
       return JSON.stringify({
         proxyMode: proxy && proxy.settings && proxy.settings.mode,
         commandSupported: !!(command && command.supported),
         links: Array.isArray(links) ? links.length : -1,
+        wordPlugin: Array.isArray(plugins) && plugins.some((item) => item.kind === "word"),
+        chatUnknown: Array.isArray(known) && known[0] === false,
         keys: [
           "proxySettings",
           "saveProxySettings",
@@ -134,11 +138,19 @@ try {
           "exportDiagnostics",
           "onOpenLink",
           "restart",
+          "citePlugins",
+          "findEndNoteLibraries",
+          "chatFilesKnown",
+          "openPaperAttachment",
+          "chooseChatWorkDirectory",
+          "chooseZoteroDirectory",
+          "setDocumentTabActive",
+          "checkForUpdates",
         ].every((key) => typeof window.neoreadDesktop[key] === "function"),
       });
     })()
   `);
-  if (!desktop.keys || !desktop.proxyMode || desktop.commandSupported || desktop.links < 0) {
+  if (!desktop.keys || !desktop.proxyMode || desktop.commandSupported || desktop.links < 0 || !desktop.wordPlugin || !desktop.chatUnknown) {
     throw new Error("桌面能力未接到页面: " + JSON.stringify(desktop));
   }
 

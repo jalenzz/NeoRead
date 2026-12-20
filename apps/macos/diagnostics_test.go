@@ -34,3 +34,10 @@ func TestDiagnosticExportIncludesLogsAndOmitsLibraryFiles(t *testing.T) {
 		t.Fatal("library database must stay out of the diagnostic bundle")
 	}
 }
+
+func TestRedactDiagnosticRemovesSecretsPathsAndURLs(t *testing.T) {
+	got := redactDiagnostic(`Bearer abc.def token=secret https://example.com/x /Users/lume/Library/NeoRead`)
+	if got != "[AUTH] token=[REDACTED] [URL] [PATH]" {
+		t.Fatalf("%s", got)
+	}
+}
