@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -52,7 +53,45 @@ func New(baseURL, token string, httpClient *http.Client) *Client {
 	}
 }
 
+func sanitizeRouteForLog(rawPath string) string {
+	if idx := strings.IndexByte(rawPath, '?'); idx >= 0 {
+		return rawPath[:idx]
+	}
+	return rawPath
+}
+
+func (c *Client) logAPIFinish(method, path string, status int, reqID string, elapsed time.Duration, err error) {
+	route := sanitizeRouteForLog(path)
+	if err != nil {
+		slog.Warn("native.api.failed",
+			"method", method,
+			"route", route,
+			"durationMs", elapsed.Milliseconds(),
+			"errorCode", "transport",
+		)
+		return
+	}
+	// Follow docs/diagnostics.md: only log mutations, errors (>=400), or slow reads (>=1s).
+	if method == http.MethodGet && status < 400 && elapsed < time.Second {
+		return
+	}
+	level := slog.LevelInfo
+	if status >= 500 {
+		level = slog.LevelError
+	} else if status >= 400 {
+		level = slog.LevelWarn
+	}
+	slog.Log(context.Background(), level, "native.api.finish",
+		"method", method,
+		"route", route,
+		"status", status,
+		"requestId", reqID,
+		"durationMs", elapsed.Milliseconds(),
+	)
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) error {
+	started := time.Now()
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)
@@ -73,11 +112,13 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 	}
 	res, err := c.HTTP.Do(req)
 	if err != nil {
+		c.logAPIFinish(method, path, 0, "", time.Since(started), err)
 		return err
 	}
 	defer res.Body.Close()
 
 	data, err := io.ReadAll(res.Body)
+	c.logAPIFinish(method, path, res.StatusCode, res.Header.Get("X-NeoRead-Request-ID"), time.Since(started), err)
 	if err != nil {
 		return err
 	}
@@ -98,20 +139,34 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 	return json.Unmarshal(data, out)
 }
 
-func (c *Client) doRaw(ctx context.Context, method, path string) ([]byte, http.Header, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, nil)
+func (c *Client) doRaw(ctx context.Context, method, path string, in any) ([]byte, http.Header, error) {
+	started := time.Now()
+	var body io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return nil, nil, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
 	if err != nil {
 		return nil, nil, err
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	res, err := c.HTTP.Do(req)
 	if err != nil {
+		c.logAPIFinish(method, path, 0, "", time.Since(started), err)
 		return nil, nil, err
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(res.Body)
+	c.logAPIFinish(method, path, res.StatusCode, res.Header.Get("X-NeoRead-Request-ID"), time.Since(started), err)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -135,16 +190,24 @@ func (c *Client) ListDocuments(ctx context.Context) ([]neoread.Document, error) 
 	return docs, nil
 }
 
-func (c *Client) ListTrash(ctx context.Context) ([]neoread.Document, error) {
+// ListTrash lists trashed documents for the specified library ("papers" or "books").
+func (c *Client) ListTrash(ctx context.Context, library string) ([]neoread.Document, error) {
+	if library == "" {
+		library = "papers"
+	}
 	var docs []neoread.Document
-	if err := c.doJSON(ctx, http.MethodGet, "/api/trash", nil, &docs); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/trash?library="+url.QueryEscape(library), nil, &docs); err != nil {
 		return nil, err
 	}
 	return docs, nil
 }
 
-func (c *Client) EmptyTrash(ctx context.Context) error {
-	return c.doJSON(ctx, http.MethodDelete, "/api/trash", nil, nil)
+// EmptyTrash purges all trashed documents for the specified library ("papers" or "books").
+func (c *Client) EmptyTrash(ctx context.Context, library string) error {
+	if library == "" {
+		library = "papers"
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/api/trash?library="+url.QueryEscape(library), nil, nil)
 }
 
 func (c *Client) UpdateDocument(ctx context.Context, id string, patch map[string]any) (neoread.Document, error) {
@@ -209,6 +272,7 @@ func (c *Client) ResolveDocument(ctx context.Context, ref, library, folder, smar
 }
 
 func (c *Client) ImportPDFFile(ctx context.Context, filePath, library, folder string, allowLarge bool) (neoread.Document, error) {
+	started := time.Now()
 	f, err := os.Open(filePath)
 	if err != nil {
 		return neoread.Document{}, err
@@ -247,10 +311,12 @@ func (c *Client) ImportPDFFile(ctx context.Context, filePath, library, folder st
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	res, err := c.HTTP.Do(req)
 	if err != nil {
+		c.logAPIFinish(http.MethodPost, "/api/documents", 0, "", time.Since(started), err)
 		return neoread.Document{}, err
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(res.Body)
+	c.logAPIFinish(http.MethodPost, "/api/documents", res.StatusCode, res.Header.Get("X-NeoRead-Request-ID"), time.Since(started), err)
 	if err != nil {
 		return neoread.Document{}, err
 	}
@@ -290,16 +356,32 @@ func (c *Client) LibrarySearch(ctx context.Context, query string) ([]LibrarySear
 
 // --- Folders, Tags & Tag Boards ---
 
-func (c *Client) ChangeLibraryTags(ctx context.Context, library string, body map[string]any) (map[string]any, error) {
-	var out map[string]any
+// ChangeLibraryTags renames or deletes a tag across a library.
+// Pass to == "" to delete the tag; non-empty to renames/merges from -> to.
+func (c *Client) ChangeLibraryTags(ctx context.Context, library, from, to string) (int, error) {
+	body := map[string]any{"from": from}
+	if strings.TrimSpace(to) != "" {
+		body["to"] = strings.TrimSpace(to)
+	}
+	var out struct {
+		Changed int `json:"changed"`
+	}
 	err := c.doJSON(ctx, http.MethodPost, "/api/libraries/"+url.PathEscape(library)+"/tags", body, &out)
-	return out, err
+	return out.Changed, err
 }
 
-func (c *Client) ChangeLibraryFolders(ctx context.Context, library string, body map[string]any) (map[string]any, error) {
-	var out map[string]any
+// ChangeLibraryFolders renames or deletes a folder across a library.
+// Pass to == "" to delete the folder; non-empty to renames/merges from -> to.
+func (c *Client) ChangeLibraryFolders(ctx context.Context, library, from, to string) (int, error) {
+	body := map[string]any{"from": from}
+	if strings.TrimSpace(to) != "" {
+		body["to"] = strings.TrimSpace(to)
+	}
+	var out struct {
+		Changed int `json:"changed"`
+	}
 	err := c.doJSON(ctx, http.MethodPost, "/api/libraries/"+url.PathEscape(library)+"/folders", body, &out)
-	return out, err
+	return out.Changed, err
 }
 
 func (c *Client) ListTagBoards(ctx context.Context) ([]neoread.TagBoard, error) {
@@ -342,6 +424,7 @@ func (c *Client) AddAttachmentURL(ctx context.Context, docID, title, rawURL stri
 }
 
 func (c *Client) AddAttachmentFile(ctx context.Context, docID, filePath, title string) (neoread.PaperAttachment, error) {
+	started := time.Now()
 	f, err := os.Open(filePath)
 	if err != nil {
 		return neoread.PaperAttachment{}, err
@@ -363,7 +446,8 @@ func (c *Client) AddAttachmentFile(ctx context.Context, docID, filePath, title s
 	if err := mw.Close(); err != nil {
 		return neoread.PaperAttachment{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/documents/"+url.PathEscape(docID)+"/attachments", &buf)
+	path := "/api/documents/" + url.PathEscape(docID) + "/attachments"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, &buf)
 	if err != nil {
 		return neoread.PaperAttachment{}, err
 	}
@@ -373,10 +457,12 @@ func (c *Client) AddAttachmentFile(ctx context.Context, docID, filePath, title s
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	res, err := c.HTTP.Do(req)
 	if err != nil {
+		c.logAPIFinish(http.MethodPost, path, 0, "", time.Since(started), err)
 		return neoread.PaperAttachment{}, err
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(res.Body)
+	c.logAPIFinish(http.MethodPost, path, res.StatusCode, res.Header.Get("X-NeoRead-Request-ID"), time.Since(started), err)
 	if err != nil {
 		return neoread.PaperAttachment{}, err
 	}
@@ -385,7 +471,7 @@ func (c *Client) AddAttachmentFile(ctx context.Context, docID, filePath, title s
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(data, &payload)
-		return neoread.PaperAttachment{}, &APIError{Status: res.StatusCode, Message: payload.Error, Path: "/api/documents/" + docID + "/attachments"}
+		return neoread.PaperAttachment{}, &APIError{Status: res.StatusCode, Message: payload.Error, Path: path}
 	}
 	var item neoread.PaperAttachment
 	err = json.Unmarshal(data, &item)
@@ -402,7 +488,7 @@ func (c *Client) DeleteAttachment(ctx context.Context, docID, attachmentID strin
 	return c.doJSON(ctx, http.MethodDelete, "/api/documents/"+url.PathEscape(docID)+"/attachments/"+url.PathEscape(attachmentID), nil, nil)
 }
 
-// --- Annotations, Notes & Navigation ---
+// --- Annotations & Notes ---
 
 func (c *Client) ListAnnotations(ctx context.Context, docID string) ([]neoread.Annotation, error) {
 	var items []neoread.Annotation
@@ -452,14 +538,15 @@ func (c *Client) SaveNote(ctx context.Context, docID, body string) (DocumentNote
 
 // ProcessingItem captures a document's background processing state.
 type ProcessingItem struct {
-	DocumentID string `json:"documentId"`
-	Phase      string `json:"phase"`
-	Status     string `json:"status"`
-	Stage      string `json:"stage,omitempty"`
-	Label      string `json:"label,omitempty"`
-	Done       int    `json:"done,omitempty"`
-	Total      int    `json:"total,omitempty"`
-	Error      string `json:"error,omitempty"`
+	DocumentID        string `json:"documentId"`
+	Phase             string `json:"phase"`
+	Status            string `json:"status"`
+	Detail            string `json:"detail,omitempty"`
+	PagesDone         int    `json:"pagesDone,omitempty"`
+	PagesTotal        int    `json:"pagesTotal,omitempty"`
+	TranslationsDone  int    `json:"translationsDone,omitempty"`
+	TranslationsTotal int    `json:"translationsTotal,omitempty"`
+	Enabled           bool   `json:"enabled"`
 }
 
 func (c *Client) ListProcessing(ctx context.Context) ([]ProcessingItem, error) {
@@ -472,14 +559,91 @@ func (c *Client) RetryProcessing(ctx context.Context, docID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/documents/"+url.PathEscape(docID)+"/processing", map[string]any{}, nil)
 }
 
-// DocumentOverview holds /api/documents/{id}/overview data.
+// OverviewPoint mirrors overviewPoint in internal/neoread/document_overview.go.
+type OverviewPoint struct {
+	Text     string   `json:"text"`
+	BlockIDs []string `json:"blockIds,omitempty"`
+}
+
+// OverviewContent mirrors overviewContent in internal/neoread/document_overview.go.
+type OverviewContent struct {
+	Summary     string          `json:"summary"`
+	Findings    []OverviewPoint `json:"findings,omitempty"`
+	Limitations []OverviewPoint `json:"limitations,omitempty"`
+	Terms       []string        `json:"terms,omitempty"`
+}
+
+// OverviewSection mirrors overviewSection in internal/neoread/document_overview.go.
+type OverviewSection struct {
+	Key          string          `json:"key"`
+	Title        string          `json:"title"`
+	PassageCount int             `json:"passageCount"`
+	Content      OverviewContent `json:"content"`
+}
+
+// DocumentOverview mirrors documentOverview in internal/neoread/document_overview.go.
 type DocumentOverview struct {
-	DocumentID string `json:"documentId,omitempty"`
-	Status     string `json:"status"`
-	Markdown   string `json:"markdown,omitempty"`
-	Summary    string `json:"summary,omitempty"`
-	Error      string `json:"error,omitempty"`
-	UpdatedAt  string `json:"updatedAt,omitempty"`
+	DocumentID       string            `json:"documentId,omitempty"`
+	Status           string            `json:"status"`
+	Stale            bool              `json:"stale,omitempty"`
+	Content          *OverviewContent  `json:"content,omitempty"`
+	Sections         []OverviewSection `json:"sections,omitempty"`
+	CompiledPassages int               `json:"compiledPassages,omitempty"`
+	TotalPassages    int               `json:"totalPassages,omitempty"`
+	UpdatedAt        string            `json:"updatedAt,omitempty"`
+	Error            string            `json:"error,omitempty"`
+}
+
+// FormatMarkdown renders the structured overview payload into clean Markdown.
+func (o DocumentOverview) FormatMarkdown() string {
+	var b strings.Builder
+	if o.Content != nil {
+		if s := strings.TrimSpace(o.Content.Summary); s != "" {
+			b.WriteString("## 核心概要\n\n")
+			b.WriteString(s)
+			b.WriteString("\n\n")
+		}
+		if len(o.Content.Findings) > 0 {
+			b.WriteString("### 主要发现\n\n")
+			for _, f := range o.Content.Findings {
+				if t := strings.TrimSpace(f.Text); t != "" {
+					fmt.Fprintf(&b, "- %s\n", t)
+				}
+			}
+			b.WriteString("\n")
+		}
+		if len(o.Content.Limitations) > 0 {
+			b.WriteString("### 局限性\n\n")
+			for _, l := range o.Content.Limitations {
+				if t := strings.TrimSpace(l.Text); t != "" {
+					fmt.Fprintf(&b, "- %s\n", t)
+				}
+			}
+			b.WriteString("\n")
+		}
+		if len(o.Content.Terms) > 0 {
+			fmt.Fprintf(&b, "**关键术语：** %s\n\n", strings.Join(o.Content.Terms, " · "))
+		}
+	}
+	for _, sec := range o.Sections {
+		if strings.TrimSpace(sec.Title) == "" && strings.TrimSpace(sec.Content.Summary) == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "### %s\n\n", sec.Title)
+		if s := strings.TrimSpace(sec.Content.Summary); s != "" {
+			b.WriteString(s)
+			b.WriteString("\n\n")
+		}
+		for _, f := range sec.Content.Findings {
+			if t := strings.TrimSpace(f.Text); t != "" {
+				fmt.Fprintf(&b, "- %s\n", t)
+			}
+		}
+		if len(sec.Content.Findings) > 0 {
+			b.WriteString("\n")
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (c *Client) GetOverview(ctx context.Context, docID string) (DocumentOverview, error) {
@@ -498,14 +662,22 @@ func (c *Client) CancelOverview(ctx context.Context, docID string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/documents/"+url.PathEscape(docID)+"/overview/job", nil, nil)
 }
 
-// AssistanceState mirrors /api/documents/{id}/assistance.
+// AssistanceState mirrors the processing payload returned by /api/documents/{id}/assistance.
 type AssistanceState struct {
-	Enabled   bool   `json:"enabled"`
-	Translate bool   `json:"translate"`
-	Status    string `json:"status,omitempty"`
-	Done      int    `json:"done,omitempty"`
-	Total     int    `json:"total,omitempty"`
-	Error     string `json:"error,omitempty"`
+	DocumentID        string `json:"documentId,omitempty"`
+	Enabled           bool   `json:"enabled"`
+	Phase             string `json:"phase,omitempty"`
+	Status            string `json:"status,omitempty"`
+	Detail            string `json:"detail,omitempty"`
+	PagesDone         int    `json:"pagesDone,omitempty"`
+	PagesTotal        int    `json:"pagesTotal,omitempty"`
+	TranslationsDone  int    `json:"translationsDone,omitempty"`
+	TranslationsTotal int    `json:"translationsTotal,omitempty"`
+}
+
+// IsActive reports whether translation/assistance is currently queued or running.
+func (a AssistanceState) IsActive() bool {
+	return a.Enabled && (a.Status == "running" || a.Status == "queued")
 }
 
 func (c *Client) GetAssistance(ctx context.Context, docID string) (AssistanceState, error) {
@@ -514,46 +686,38 @@ func (c *Client) GetAssistance(ctx context.Context, docID string) (AssistanceSta
 	return st, err
 }
 
-func (c *Client) SetAssistance(ctx context.Context, docID string, body map[string]any) (AssistanceState, error) {
+// SetAssistance invokes POST /api/documents/{id}/assistance with action:
+// "start" | "pause" | "resume" | "retranslate".
+func (c *Client) SetAssistance(ctx context.Context, docID, action string) (AssistanceState, error) {
 	var st AssistanceState
-	err := c.doJSON(ctx, http.MethodPost, "/api/documents/"+url.PathEscape(docID)+"/assistance", body, &st)
+	err := c.doJSON(ctx, http.MethodPost, "/api/documents/"+url.PathEscape(docID)+"/assistance", map[string]any{
+		"action": action,
+	}, &st)
 	return st, err
 }
 
-func (c *Client) ExportTranslation(ctx context.Context, docID string, body map[string]any) ([]byte, http.Header, error) {
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, nil, err
+// ExportTranslation exports translations using the exact backend contract:
+// format must be "markdown" (GET) or "zip" (POST with optional notesMarkdown/sources).
+func (c *Client) ExportTranslation(ctx context.Context, docID, format, notesMarkdown string, sources []string) ([]byte, http.Header, error) {
+	if format == "" {
+		format = "markdown"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/documents/"+url.PathEscape(docID)+"/translations/export", bytes.NewReader(raw))
-	if err != nil {
-		return nil, nil, err
+	path := "/api/documents/" + url.PathEscape(docID) + "/translations/export?format=" + url.QueryEscape(format)
+	if format == "markdown" && strings.TrimSpace(notesMarkdown) == "" && len(sources) == 0 {
+		return c.doRaw(ctx, http.MethodGet, path, nil)
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
+	body := map[string]any{}
+	if strings.TrimSpace(notesMarkdown) != "" {
+		body["notesMarkdown"] = notesMarkdown
 	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := c.HTTP.Do(req)
-	if err != nil {
-		return nil, nil, err
+	if len(sources) > 0 {
+		body["sources"] = sources
 	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, nil, err
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		var payload struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(data, &payload)
-		return nil, res.Header, &APIError{Status: res.StatusCode, Message: payload.Error, Path: "/api/documents/" + docID + "/translations/export"}
-	}
-	return data, res.Header, nil
+	return c.doRaw(ctx, http.MethodPost, path, body)
 }
 
-func (c *Client) ProcessingUsage(ctx context.Context, docID string) (map[string]any, error) {
-	var report map[string]any
+func (c *Client) ProcessingUsage(ctx context.Context, docID string) (neoread.UsageReport, error) {
+	var report neoread.UsageReport
 	err := c.doJSON(ctx, http.MethodGet, "/api/documents/"+url.PathEscape(docID)+"/processing-usage", nil, &report)
 	return report, err
 }
@@ -563,18 +727,42 @@ func (c *Client) ProcessingUsage(ctx context.Context, docID string) (map[string]
 func (c *Client) GetSettings(ctx context.Context) (map[string]any, error) {
 	var out map[string]any
 	err := c.doJSON(ctx, http.MethodGet, "/api/settings", nil, &out)
+	if out == nil {
+		out = map[string]any{}
+	}
 	return out, err
 }
 
-func (c *Client) PutSettings(ctx context.Context, patch map[string]any) (map[string]any, error) {
+func (c *Client) PutSettings(ctx context.Context, full map[string]any) (map[string]any, error) {
 	var out map[string]any
-	err := c.doJSON(ctx, http.MethodPut, "/api/settings", patch, &out)
+	err := c.doJSON(ctx, http.MethodPut, "/api/settings", full, &out)
 	return out, err
+}
+
+// PatchSettings safely reads the current full settings document, merges patch
+// keys onto it, and writes the merged full object back via PUT /api/settings
+// so unrelated settings are never wiped out.
+func (c *Client) PatchSettings(ctx context.Context, patch map[string]any) (map[string]any, error) {
+	cur, err := c.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	merged := make(map[string]any, len(cur)+len(patch))
+	for k, v := range cur {
+		merged[k] = v
+	}
+	for k, v := range patch {
+		merged[k] = v
+	}
+	return c.PutSettings(ctx, merged)
 }
 
 func (c *Client) GetPreferences(ctx context.Context, key string) (map[string]any, error) {
 	var out map[string]any
 	err := c.doJSON(ctx, http.MethodGet, "/api/preferences/"+url.PathEscape(key), nil, &out)
+	if out == nil {
+		out = map[string]any{}
+	}
 	return out, err
 }
 
@@ -582,38 +770,91 @@ func (c *Client) PutPreferences(ctx context.Context, key string, value any) erro
 	return c.doJSON(ctx, http.MethodPut, "/api/preferences/"+url.PathEscape(key), value, nil)
 }
 
-func (c *Client) GetOCR(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
+// PatchPreferences reads preferences:<key>, merges mutator's edits without
+// dropping existing keys, and writes the merged map back.
+func (c *Client) PatchPreferences(ctx context.Context, key string, mutate func(m map[string]any)) (map[string]any, error) {
+	cur, err := c.GetPreferences(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	mutate(cur)
+	if err := c.PutPreferences(ctx, key, cur); err != nil {
+		return nil, err
+	}
+	return cur, nil
+}
+
+// OCRStatus mirrors ocrStatus in internal/neoread/ocr.go.
+type OCRStatus struct {
+	SystemAvailable bool   `json:"systemAvailable"`
+	Engine          string `json:"engine"`
+	ModelState      string `json:"modelState"`
+	DownloadedBytes int64  `json:"downloadedBytes"`
+	TotalBytes      int64  `json:"totalBytes"`
+}
+
+func (c *Client) GetOCR(ctx context.Context) (OCRStatus, error) {
+	var out OCRStatus
 	err := c.doJSON(ctx, http.MethodGet, "/api/ocr", nil, &out)
 	return out, err
 }
 
-func (c *Client) UpdateOCR(ctx context.Context, action string) (map[string]any, error) {
-	var out map[string]any
+// UpdateOCR accepts valid server actions: "download", "use-system", "use-paddle", "dismiss".
+func (c *Client) UpdateOCR(ctx context.Context, action string) (OCRStatus, error) {
+	var out OCRStatus
 	err := c.doJSON(ctx, http.MethodPost, "/api/ocr", map[string]any{"action": action}, &out)
 	return out, err
 }
 
-func (c *Client) GetGPU(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
+// GPUStatus mirrors gpuStatus in internal/neoread/gpu.go.
+type GPUStatus struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	Notice    bool   `json:"notice"`
+}
+
+func (c *Client) GetGPU(ctx context.Context) (GPUStatus, error) {
+	var out GPUStatus
 	err := c.doJSON(ctx, http.MethodGet, "/api/gpu", nil, &out)
 	return out, err
 }
 
-func (c *Client) UpdateGPU(ctx context.Context, action string) (map[string]any, error) {
-	var out map[string]any
+func (c *Client) UpdateGPU(ctx context.Context, action string) (GPUStatus, error) {
+	var out GPUStatus
 	err := c.doJSON(ctx, http.MethodPost, "/api/gpu", map[string]any{"action": action}, &out)
 	return out, err
 }
 
-func (c *Client) GetJournalRankConfig(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
+// JournalRankConfig mirrors journal_ranks.go config payload.
+type JournalRankConfig struct {
+	Enabled    bool     `json:"enabled"`
+	FilterMode string   `json:"filterMode"`
+	Selected   []string `json:"selected"`
+	HasKey     bool     `json:"hasKey,omitempty"`
+	Key        *string  `json:"key,omitempty"`
+}
+
+func (c *Client) GetJournalRankConfig(ctx context.Context) (JournalRankConfig, error) {
+	var out JournalRankConfig
 	err := c.doJSON(ctx, http.MethodGet, "/api/journal-ranks/config", nil, &out)
+	if out.Selected == nil {
+		out.Selected = []string{}
+	}
+	if out.FilterMode == "" {
+		out.FilterMode = "include"
+	}
 	return out, err
 }
 
-func (c *Client) PutJournalRankConfig(ctx context.Context, cfg map[string]any) (map[string]any, error) {
-	var out map[string]any
+func (c *Client) PutJournalRankConfig(ctx context.Context, cfg JournalRankConfig) (JournalRankConfig, error) {
+	if cfg.Selected == nil {
+		cfg.Selected = []string{}
+	}
+	if cfg.FilterMode == "" {
+		cfg.FilterMode = "include"
+	}
+	var out JournalRankConfig
 	err := c.doJSON(ctx, http.MethodPut, "/api/journal-ranks/config", cfg, &out)
 	return out, err
 }
@@ -645,9 +886,22 @@ func (c *Client) ListProviders(ctx context.Context) ([]ProviderStatus, error) {
 	return out, err
 }
 
-func (c *Client) TestConnection(ctx context.Context, provider string, body map[string]any) (map[string]any, error) {
-	var out map[string]any
-	err := c.doJSON(ctx, http.MethodPost, "/api/ai/test/"+url.PathEscape(provider), body, &out)
+// TestConnection probes a configured provider capability via query params
+// (?model=...&capability=...) matching internal/neoread/connections.go:472.
+func (c *Client) TestConnection(ctx context.Context, provider, model, capability string) (neoread.Capability, error) {
+	q := url.Values{}
+	if strings.TrimSpace(model) != "" {
+		q.Set("model", strings.TrimSpace(model))
+	}
+	if strings.TrimSpace(capability) != "" {
+		q.Set("capability", strings.TrimSpace(capability))
+	}
+	path := "/api/ai/test/" + url.PathEscape(provider)
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var out neoread.Capability
+	err := c.doJSON(ctx, http.MethodPost, path, nil, &out)
 	return out, err
 }
 
@@ -673,52 +927,117 @@ func (c *Client) GetConnectorStatus(ctx context.Context) (ConnectorStatus, error
 	return out, err
 }
 
-func (c *Client) GetPaperRefreshStatus(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
+// PaperRefreshProgress mirrors paperRefreshProgress in paper_refresh.go.
+type PaperRefreshProgress struct {
+	Status    string `json:"status"`
+	Total     int    `json:"total"`
+	Processed int    `json:"processed"`
+	Failed    int    `json:"failed"`
+	Skipped   int    `json:"skipped"`
+}
+
+func (c *Client) GetPaperRefreshStatus(ctx context.Context) (PaperRefreshProgress, error) {
+	var out PaperRefreshProgress
 	err := c.doJSON(ctx, http.MethodGet, "/api/diagnostics/paper-refresh", nil, &out)
 	return out, err
 }
 
-func (c *Client) StartPaperRefresh(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
+func (c *Client) StartPaperRefresh(ctx context.Context) (PaperRefreshProgress, error) {
+	var out PaperRefreshProgress
 	err := c.doJSON(ctx, http.MethodPost, "/api/diagnostics/paper-refresh", map[string]any{}, &out)
 	return out, err
 }
 
 func (c *Client) ExportDiagnostics(ctx context.Context) ([]byte, error) {
-	data, _, err := c.doRaw(ctx, http.MethodGet, "/api/diagnostics/export")
+	data, _, err := c.doRaw(ctx, http.MethodGet, "/api/diagnostics/export", nil)
 	return data, err
 }
 
 // --- Zotero & EndNote Importers ---
 
-func (c *Client) ZoteroDefaults(ctx context.Context) (map[string]any, error) {
-	var out map[string]any
+// ImportScanEntry mirrors zoteroEntry / endnoteEntry fields returned by scan endpoints.
+type ImportScanEntry struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Filename    string   `json:"filename"`
+	Collections []string `json:"collections"`
+	Tags        []string `json:"tags"`
+	Notes       int      `json:"notes"`
+	Annotations int      `json:"annotations"`
+	Size        int64    `json:"size"`
+	Issue       string   `json:"issue,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+// ImportScanResult mirrors zoteroScan / endnoteScan.
+type ImportScanResult struct {
+	ID        string            `json:"id"`
+	Directory string            `json:"directory"`
+	Entries   []ImportScanEntry `json:"entries"`
+	Warnings  []string          `json:"warnings,omitempty"`
+}
+
+// ImportEntryResult mirrors zoteroImportResult / endnoteImportResult.
+type ImportEntryResult struct {
+	DocumentID  string   `json:"documentId"`
+	Status      string   `json:"status"`
+	Notes       int      `json:"notes"`
+	Annotations int      `json:"annotations"`
+	Warnings    []string `json:"warnings,omitempty"`
+}
+
+func (c *Client) ZoteroDefaults(ctx context.Context) (string, error) {
+	var out struct {
+		Directory string `json:"directory"`
+	}
 	err := c.doJSON(ctx, http.MethodGet, "/api/import/zotero", nil, &out)
+	return out.Directory, err
+}
+
+func (c *Client) ScanZotero(ctx context.Context, directory, linkedBase string) (ImportScanResult, error) {
+	var out ImportScanResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/import/zotero/scan", map[string]any{
+		"directory":  directory,
+		"linkedBase": linkedBase,
+	}, &out)
 	return out, err
 }
 
-func (c *Client) ScanZotero(ctx context.Context, dataDir string) (map[string]any, error) {
-	var out map[string]any
-	err := c.doJSON(ctx, http.MethodPost, "/api/import/zotero/scan", map[string]any{"dataDir": dataDir}, &out)
+func (c *Client) ImportZoteroEntry(ctx context.Context, scanID, entryID, library string, allowLarge, autoTranslate bool) (ImportEntryResult, error) {
+	if library == "" {
+		library = "papers"
+	}
+	var out ImportEntryResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/import/zotero", map[string]any{
+		"scanId":        scanID,
+		"entryId":       entryID,
+		"library":       library,
+		"allowLarge":    allowLarge,
+		"autoTranslate": autoTranslate,
+	}, &out)
 	return out, err
 }
 
-func (c *Client) ImportZotero(ctx context.Context, body map[string]any) (map[string]any, error) {
-	var out map[string]any
-	err := c.doJSON(ctx, http.MethodPost, "/api/import/zotero", body, &out)
+func (c *Client) ScanEndNote(ctx context.Context, directory string) (ImportScanResult, error) {
+	var out ImportScanResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/import/endnote/scan", map[string]any{
+		"directory": directory,
+	}, &out)
 	return out, err
 }
 
-func (c *Client) ScanEndNote(ctx context.Context, body map[string]any) (map[string]any, error) {
-	var out map[string]any
-	err := c.doJSON(ctx, http.MethodPost, "/api/import/endnote/scan", body, &out)
-	return out, err
-}
-
-func (c *Client) ImportEndNote(ctx context.Context, body map[string]any) (map[string]any, error) {
-	var out map[string]any
-	err := c.doJSON(ctx, http.MethodPost, "/api/import/endnote", body, &out)
+func (c *Client) ImportEndNoteEntry(ctx context.Context, scanID, entryID, library string, allowLarge, autoTranslate bool) (ImportEntryResult, error) {
+	if library == "" {
+		library = "papers"
+	}
+	var out ImportEntryResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/import/endnote", map[string]any{
+		"scanId":        scanID,
+		"entryId":       entryID,
+		"library":       library,
+		"allowLarge":    allowLarge,
+		"autoTranslate": autoTranslate,
+	}, &out)
 	return out, err
 }
 
