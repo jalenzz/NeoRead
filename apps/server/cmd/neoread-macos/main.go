@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"log/slog"
@@ -181,28 +180,13 @@ func (s *appState) activeHooks() lifecycleHooks {
 	}
 }
 
-// mainTitleBarHeight centers the traffic lights in the sidebar header; the
-// renderer reads their room from MyGo's --mygo-titlebar-* variables.
+// mainTitleBarHeight centers the traffic lights in the sidebar header; native
+// views read their room from MyGo's c.TitleBar() signal.
 const mainTitleBarHeight = 42
-
-func allowPagePermission(req mygo.PermissionRequest, allowedOrigin string) bool {
-	if allowedOrigin == "" || req.Origin != allowedOrigin || len(req.Permissions) == 0 {
-		return false
-	}
-	for _, perm := range req.Permissions {
-		if perm != mygo.Permission("local-fonts") {
-			return false
-		}
-	}
-	return true
-}
 
 func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
-	}
-	if err := mygo.Protocol.Handle(pageScheme, pages); err != nil {
-		log.Fatal(err)
 	}
 	// Go requests of the library service follow the proxy chosen in settings.
 	http.DefaultTransport.(*http.Transport).Proxy = runtimeenv.Proxy
@@ -383,11 +367,6 @@ func (s *appState) start() error {
 	if err != nil {
 		return err
 	}
-	renderer, err := rendererFiles(paths.web, paths.packaged)
-	if err != nil {
-		return err
-	}
-	pages.setAssets(rendererHandler(renderer))
 	diagnostics := newDiagnosticLogs(paths.logs)
 	diagnostics.record("desktop.start", "")
 	recorder := openServerLogs(paths, diagnostics)
@@ -499,13 +478,11 @@ func (s *appState) start() error {
 	if err := runtimeenv.Default.Apply("network", networkValues(proxy.env)); err != nil {
 		diagnostics.record("startup.network_delivery_failed", err.Error())
 	}
-	pages.attach(server)
 	citation := startCitationService(server)
 	s.mu.Lock()
 	if s.quitting || s.quitRequested {
 		s.mu.Unlock()
 		citation.stop()
-		pages.attach(nil)
 		_ = server.stop()
 		return nil
 	}
@@ -519,7 +496,6 @@ func (s *appState) start() error {
 	go s.watchServer(server)
 	go followSystemProxy(proxy.active, server, systemProxyInterval)
 	if err := s.openMainWindow(); err != nil {
-		pages.attach(nil)
 		_ = server.stop()
 		return err
 	}
@@ -549,7 +525,6 @@ func (s *appState) stopBackendForLibraryChange() error {
 		citation.stop()
 	}
 	if server != nil {
-		pages.attach(nil)
 		return server.stop()
 	}
 	return nil
@@ -578,7 +553,6 @@ func (s *appState) shutdown() {
 		citation.stop()
 	}
 	if server != nil {
-		pages.attach(nil)
 		_ = server.stop()
 	}
 }
@@ -720,16 +694,6 @@ func (s *appState) openMainWindow() error {
 		}
 	}
 	return nil
-}
-
-func preloadScript(appearance startupAppearance) (string, error) {
-	payload, err := json.Marshal(appearance)
-	if err != nil {
-		return "", err
-	}
-	// The renderer's desktop bridge is the generated client in apps/web; the
-	// page only needs the appearance to paint its first frame.
-	return "window.__NEOREAD_STARTUP_APPEARANCE__=" + string(payload) + ";", nil
 }
 
 func (s *appState) handleClose(e *mygo.CloseEvent) {
