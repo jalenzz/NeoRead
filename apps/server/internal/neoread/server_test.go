@@ -335,6 +335,9 @@ func TestAuthBoundaries(t *testing.T) {
 		if !strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
 			t.Fatal(w.Header().Get("Access-Control-Allow-Headers"))
 		}
+		if w.Header().Get("Access-Control-Max-Age") != "600" {
+			t.Fatal(w.Header().Get("Access-Control-Max-Age"))
+		}
 		if !strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "X-NeoRead-Undo-Session") {
 			t.Fatal(w.Header().Get("Access-Control-Allow-Headers"))
 		}
