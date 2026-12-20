@@ -21,6 +21,8 @@ type readyInfo struct {
 	Token string `json:"token"`
 }
 
+var serverStopTimeout = 10 * time.Second
+
 type localServer struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
@@ -29,6 +31,7 @@ type localServer struct {
 	done    chan struct{}
 	exitErr error
 	stopMu  sync.Mutex
+	logs    *diagnosticLogs
 }
 
 func newToken() (string, error) {
@@ -106,7 +109,7 @@ func startServer(paths runtimePaths, diagnostics *diagnosticLogs) (*localServer,
 			diagnostics.recordServerStderr(line)
 		}
 	}()
-	server := &localServer{cmd: cmd, stdin: stdin, token: token, done: make(chan struct{})}
+	server := &localServer{cmd: cmd, stdin: stdin, token: token, done: make(chan struct{}), logs: diagnostics}
 	go func() {
 		server.exitErr = cmd.Wait()
 		close(server.done)
@@ -161,7 +164,9 @@ func (s *localServer) stop() error {
 	case <-s.done:
 		s.cmd = nil
 		return s.exitErr
-	case <-time.After(10 * time.Second):
+	case <-time.After(serverStopTimeout):
+		// Stdin EOF should let Go close sessions; record when it had to be killed.
+		s.logs.recordEntry("desktop", "warn", "server.stop_failed", "", map[string]any{"reasonCode": "timeout"})
 		_ = s.cmd.Process.Kill()
 		<-s.done
 		s.cmd = nil

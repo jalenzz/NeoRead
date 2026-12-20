@@ -668,16 +668,18 @@ func (d *Desktop) RecordDiagnostic(event map[string]any) {
 	if logs == nil {
 		return
 	}
-	name, _ := event["event"].(string)
-	detail, _ := event["detail"].(string)
-	if name == "" {
+	level, name, detail, extra, ok := validRendererDiagnostic(event)
+	if !ok {
 		return
 	}
-	logs.record(name, detail)
+	logs.recordEntry("renderer", level, name, detail, extra)
 }
 
 func (d *Desktop) DiagnosticSettings(settings map[string]any) {
-	d.RecordDiagnostic(map[string]any{"event": "diagnostics.settings", "detail": fmt.Sprint(settings["enabled"])})
+	d.mu.Lock()
+	logs := d.diagnostics
+	d.mu.Unlock()
+	logs.setSettings(settings)
 }
 
 func (d *Desktop) ExportDiagnostics() (bool, error) {

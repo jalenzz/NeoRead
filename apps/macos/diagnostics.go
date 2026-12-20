@@ -5,18 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type diagnosticLogs struct {
 	mu        sync.Mutex
 	directory string
 	session   string
+	settings  map[string]any
 }
 
 var diagnosticLogName = regexp.MustCompile(`^(desktop|server|renderer|server-stderr)-[A-Za-z0-9_.-]+\.(jsonl|log)$`)
@@ -114,6 +117,10 @@ func (d *diagnosticLogs) exportZip(path, library string, extraDirs ...string) er
 			files = append(files, entry.Name())
 		}
 	}
+	settings, _ := json.MarshalIndent(d.settingsSnapshot(), "", "  ")
+	if err := addZipBytes(zipWriter, "settings.json", settings); err != nil {
+		return err
+	}
 	manifest, _ := json.MarshalIndent(map[string]any{
 		"files":   files,
 		"missing": missing,
@@ -160,4 +167,110 @@ func redactDiagnostic(text string) string {
 	text = regexp.MustCompile(`(?i)(?:https?|file):\/\/[^\s"'<>]+`).ReplaceAllString(text, "[URL]")
 	text = regexp.MustCompile(`\/(?:Users|home|private|tmp|var|Volumes|Applications)\/[^\r\n"'<>]+`).ReplaceAllString(text, "[PATH]")
 	return strings.TrimSpace(text)
+}
+
+var diagnosticEventName = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,79}$`)
+
+// validRendererDiagnostic mirrors validateDiagnosticEvent in
+// packages/neoread-core: renderer events are untrusted, so unknown fields,
+// unknown levels and oversized strings reject the whole event.
+func validRendererDiagnostic(value map[string]any) (level, event, detail string, extra map[string]any, ok bool) {
+	level, _ = value["level"].(string)
+	event, _ = value["event"].(string)
+	if (level != "info" && level != "warn" && level != "error") || !diagnosticEventName.MatchString(event) {
+		return "", "", "", nil, false
+	}
+	extra = map[string]any{}
+	for key, raw := range value {
+		switch key {
+		case "level", "event":
+		case "detail", "stack", "requestId", "route", "method":
+			text, isString := raw.(string)
+			limit := 512
+			if key == "stack" {
+				limit = 8000
+			}
+			if !isString || len(text) > limit {
+				return "", "", "", nil, false
+			}
+			if key == "detail" {
+				detail = text
+			} else {
+				extra[key] = text
+			}
+		case "status", "durationMs":
+			number, isNumber := raw.(float64)
+			if !isNumber || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+				return "", "", "", nil, false
+			}
+			extra[key] = number
+		default:
+			return "", "", "", nil, false
+		}
+	}
+	return level, event, detail, extra, true
+}
+
+var diagnosticBrandColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// diagnosticSettingsSnapshot mirrors diagnosticSettings in
+// apps/desktop/main/diagnostics.ts: appearance and scalar settings only,
+// never API keys, endpoints or text.
+func diagnosticSettingsSnapshot(value map[string]any) map[string]any {
+	safe := map[string]any{}
+	if colors, ok := value["brandColors"].(map[string]any); ok {
+		brand := map[string]any{}
+		for _, mode := range []string{"light", "sepia", "dark", "black"} {
+			if color, ok := colors[mode].(string); ok && diagnosticBrandColor.MatchString(color) {
+				brand[mode] = color
+			}
+		}
+		if len(brand) > 0 {
+			safe["brandColors"] = brand
+		}
+	}
+	for _, key := range []string{
+		"appearance",
+		"autoTranslatePDF",
+		"linkTranslationAnnotations",
+		"sourceReflow",
+		"textReflow",
+		"translationFontFamily",
+		"translationFontSize",
+		"mode",
+		"primaryMode",
+		"provider",
+		"chatModel",
+		"translationModel",
+	} {
+		switch v := value[key].(type) {
+		case bool, float64:
+			safe[key] = v
+		case string:
+			if utf8.RuneCountInString(v) < 100 {
+				safe[key] = v
+			}
+		}
+	}
+	return safe
+}
+
+func (d *diagnosticLogs) setSettings(value map[string]any) {
+	if d == nil {
+		return
+	}
+	snapshot := diagnosticSettingsSnapshot(value)
+	d.mu.Lock()
+	d.settings = snapshot
+	d.mu.Unlock()
+}
+
+func (d *diagnosticLogs) settingsSnapshot() map[string]any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make(map[string]any, len(d.settings))
+	for key, value := range d.settings {
+		out[key] = value
+	}
+	return out
 }
