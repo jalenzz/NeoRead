@@ -12,6 +12,7 @@ apps/web/public/pdf-assets/
 
 apps/macos/.mygo/
 apps/macos/build/
+apps/macos/dist/
 apps/macos/resources/darwin-arm64/
 apps/macos/resources/darwin-amd64/
 apps/desktop/staging/

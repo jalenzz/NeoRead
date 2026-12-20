@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, rm, copyFile, chmod } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { cp, mkdir, rm, copyFile, chmod, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -62,5 +62,49 @@ for (const name of ["neoread-server", "neoread"]) {
   await copyFile(join(root, "apps/desktop/bin", name), join(staging, "bin", name));
   await chmod(join(staging, "bin", name), 0o755);
 }
-await copyFile(process.execPath, join(staging, "bin", "node"));
-await chmod(join(staging, "bin", "node"), 0o755);
+await bundleNode(await realpath(process.execPath), join(staging, "bin"));
+
+function dylibs(file) {
+  const listed = spawnSync("otool", ["-L", file], { encoding: "utf8" });
+  if (listed.status !== 0) throw new Error(`otool failed for ${file}`);
+  return listed.stdout
+    .split("\n")
+    .slice(1)
+    .map((line) => line.trim().split(" ")[0])
+    .filter(Boolean);
+}
+
+async function bundleNode(source, bin) {
+  const copied = new Map();
+  async function copyLib(path) {
+    const name = basename(path);
+    if (copied.has(name)) return;
+    const dest = join(bin, name);
+    copied.set(name, dest);
+    await copyFile(path, dest);
+    await chmod(dest, 0o755);
+    for (const dep of dylibs(path)) {
+      if (dep.startsWith("/usr/lib/") || dep.startsWith("/System/")) continue;
+      if (dep.startsWith("@rpath/") || dep.startsWith("@loader_path/")) {
+        const resolved = join(dirname(path), "..", "lib", basename(dep));
+        await copyLib(resolved);
+        run("install_name_tool", ["-change", dep, `@loader_path/${basename(dep)}`, dest]);
+        continue;
+      }
+      await copyLib(dep);
+      run("install_name_tool", ["-change", dep, `@loader_path/${basename(dep)}`, dest]);
+    }
+    if (name.endsWith(".dylib"))
+      run("install_name_tool", ["-id", `@loader_path/${name}`, dest]);
+  }
+  await copyLib(source);
+  await chmod(join(bin, basename(source)), 0o755);
+  if (basename(source) !== "node") {
+    await copyFile(join(bin, basename(source)), join(bin, "node"));
+    await chmod(join(bin, "node"), 0o755);
+  }
+  for (const name of copied.keys()) {
+    run("codesign", ["--force", "--sign", "-", join(bin, name)]);
+  }
+  run("codesign", ["--force", "--sign", "-", join(bin, "node")]);
+}
