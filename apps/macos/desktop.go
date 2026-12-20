@@ -787,6 +787,17 @@ func (d *Desktop) RememberChatFile(ids []string, path string) error {
 	return store.remember(ids, path)
 }
 
+func (d *Desktop) RememberChatFileBytes(ids []string, name string, data []byte) error {
+	d.mu.Lock()
+	store := d.chatFiles
+	userData := d.userData
+	d.mu.Unlock()
+	if store == nil {
+		return nil
+	}
+	return store.rememberBytes(ids, name, data, filepath.Join(userData, "chat-files"))
+}
+
 func (d *Desktop) ChatFilesKnown(ids []string) []bool {
 	d.mu.Lock()
 	store := d.chatFiles

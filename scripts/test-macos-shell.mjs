@@ -121,11 +121,18 @@ try {
       const command = await window.neoreadDesktop.commandLine();
       const links = await window.mygo.call("Desktop.TakeLinks");
       const plugins = await window.neoreadDesktop.citePlugins();
-      const known = await window.neoreadDesktop.chatFilesKnown(["local-missing"]);
+      const known = await window.neoreadDesktop.chatFilesKnown(["local-00000000"]);
       await window.neoreadDesktop.setDocumentTabActive(true);
       const tabAccel = await window.mygo.call("Desktop.CloseMenuAccelerator");
       await window.neoreadDesktop.setDocumentTabActive(false);
       const libraryAccel = await window.mygo.call("Desktop.CloseMenuAccelerator");
+      const picked = new File(["%PDF"], "picked.pdf", { type: "application/pdf" });
+      const transfer = new DataTransfer();
+      transfer.items.add(picked);
+      document.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer: transfer }));
+      const pickedHasPath = window.neoreadDesktop.chatFileHasPath(picked);
+      await window.neoreadDesktop.rememberChatFile(["local-a1b2c3d4"], picked);
+      const pickedKnown = await window.neoreadDesktop.chatFilesKnown(["local-a1b2c3d4"]);
       window.neoreadDesktop.recordDiagnostic({event: "desktop.shell_test", detail: "live"});
       return JSON.stringify({
         proxyMode: proxy && proxy.settings && proxy.settings.mode,
@@ -135,6 +142,8 @@ try {
         chatUnknown: Array.isArray(known) && known[0] === false,
         tabAccel,
         libraryAccel,
+        pickedHasPath,
+        pickedKnown: Array.isArray(pickedKnown) && pickedKnown[0] === true,
         keys: [
           "proxySettings",
           "saveProxySettings",
@@ -161,6 +170,9 @@ try {
   }
   if (desktop.tabAccel !== "" || desktop.libraryAccel !== "CmdOrCtrl+W") {
     throw new Error("文档标签未接管关闭快捷键: " + JSON.stringify(desktop));
+  }
+  if (!desktop.pickedHasPath || !desktop.pickedKnown) {
+    throw new Error("无 path 的聊天附件未能记住: " + JSON.stringify(desktop));
   }
 
   const pdf = await waitFor("PDF canvas", async () => {

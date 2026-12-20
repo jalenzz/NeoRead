@@ -23,6 +23,27 @@
     for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
     return out;
   };
+  const localFiles = new WeakSet();
+  const rememberLocalFiles = (files) => {
+    if (!files) return;
+    for (const file of files) localFiles.add(file);
+  };
+  document.addEventListener(
+    "change",
+    (event) => {
+      const target = event.target;
+      if (target && target.files) rememberLocalFiles(target.files);
+    },
+    true,
+  );
+  document.addEventListener(
+    "drop",
+    (event) => {
+      if (event.dataTransfer && event.dataTransfer.files)
+        rememberLocalFiles(event.dataTransfer.files);
+    },
+    true,
+  );
   window.neoreadDesktop = {
     platform: "darwin",
     startupAppearance: window.__NEOREAD_STARTUP_APPEARANCE__ || undefined,
@@ -68,11 +89,19 @@
     authorizeWordPluginAccess: () => call("AuthorizeWordPluginAccess"),
     installCitePlugin: (kind) => call("InstallCitePlugin", kind),
     uninstallCitePlugin: (kind) => call("UninstallCitePlugin", kind),
-    chatFileHasPath: (file) => !!(file && typeof file.path === "string" && file.path.startsWith("/")),
-    rememberChatFile: (ids, file) =>
-      file && typeof file.path === "string" && file.path.startsWith("/")
-        ? call("RememberChatFile", ids, file.path)
-        : Promise.resolve(),
+    chatFileHasPath: (file) =>
+      !!(
+        file &&
+        ((typeof file.path === "string" && file.path.startsWith("/")) ||
+          localFiles.has(file))
+      ),
+    rememberChatFile: async (ids, file) => {
+      if (file && typeof file.path === "string" && file.path.startsWith("/"))
+        return call("RememberChatFile", ids, file.path);
+      if (!file || !localFiles.has(file)) return;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return call("RememberChatFileBytes", ids, file.name, toBase64(bytes));
+    },
     chatFilesKnown: (ids) => call("ChatFilesKnown", ids),
     openChatFile: (id) => call("OpenChatFile", id),
     openPaperAttachment: (documentId, attachmentId) =>

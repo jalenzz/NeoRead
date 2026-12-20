@@ -61,6 +61,27 @@ func (s *chatFileStore) save(paths map[string]string) error {
 	return os.Rename(temporary, s.path)
 }
 
+func (s *chatFileStore) rememberBytes(ids []string, name string, data []byte, cacheDir string) error {
+	if len(data) == 0 || name == "" || name != filepath.Base(name) {
+		return nil
+	}
+	if !chatOpenableTypes[strings.ToLower(filepath.Ext(name))] {
+		return nil
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	dir := filepath.Join(cacheDir, ids[0])
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return s.remember(ids, path)
+}
+
 func (s *chatFileStore) remember(ids []string, path string) error {
 	if len(ids) == 0 || len(ids) > 2 || !filepath.IsAbs(path) || !chatOpenableTypes[strings.ToLower(filepath.Ext(path))] {
 		return nil

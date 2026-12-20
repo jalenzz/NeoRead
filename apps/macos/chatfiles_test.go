@@ -33,6 +33,27 @@ func TestChatFilesRememberKnownAndOpen(t *testing.T) {
 	}
 }
 
+func TestChatFilesRememberBytesWhenFileHasNoPath(t *testing.T) {
+	dir := t.TempDir()
+	store := newChatFileStore(filepath.Join(dir, "paths.json"))
+	if err := store.rememberBytes([]string{"local-abc"}, "notes.pdf", []byte("%PDF"), filepath.Join(dir, "chat-files")); err != nil {
+		t.Fatal(err)
+	}
+	if !store.known([]string{"local-abc"})[0] {
+		t.Fatal("cached attachment should be openable")
+	}
+	var opened string
+	if err := store.open("local-abc", func(path string) error {
+		opened = path
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(opened) != "notes.pdf" {
+		t.Fatalf("opened %s", opened)
+	}
+}
+
 func TestChatFilesRejectUnsupportedOpen(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "run.sh")
