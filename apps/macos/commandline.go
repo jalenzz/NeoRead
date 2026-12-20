@@ -94,12 +94,13 @@ func setCommandLineInstalled(packaged bool, link, target string, installed bool)
 		if status.Installed {
 			return status, nil
 		}
-		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-			return status, err
+		err := os.MkdirAll(filepath.Dir(link), 0o755)
+		if err == nil {
+			_ = os.Remove(link)
+			err = os.Symlink(target, link)
 		}
-		_ = os.Remove(link)
-		if err := os.Symlink(target, link); err != nil {
-			if link == macCommandLink && (os.IsPermission(err) || strings.Contains(err.Error(), "permission")) {
+		if err != nil {
+			if link == macCommandLink && isPermissionDenied(err) {
 				if err := installCommandAsAdmin(target, link); err != nil {
 					return status, err
 				}
@@ -110,7 +111,7 @@ func setCommandLineInstalled(packaged bool, link, target string, installed bool)
 		return readCommandLineStatus(packaged, link, target)
 	}
 	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
-		if link == macCommandLink && os.IsPermission(err) {
+		if link == macCommandLink && isPermissionDenied(err) {
 			if err := uninstallCommandAsAdmin(link); err != nil {
 				return status, err
 			}
@@ -121,17 +122,36 @@ func setCommandLineInstalled(packaged bool, link, target string, installed bool)
 	return readCommandLineStatus(packaged, link, target)
 }
 
+func isPermissionDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	return os.IsPermission(err) || strings.Contains(strings.ToLower(err.Error()), "permission")
+}
+
 func installCommandAsAdmin(target, link string) error {
-	return runAdminShell(`mkdir -p /usr/local/bin && ln -sfn "$1" "$2"`, target, link)
+	return runAdminShell("mkdir -p /usr/local/bin && ln -sfn", target, link)
 }
 
 func uninstallCommandAsAdmin(link string) error {
-	return runAdminShell(`rm -f "$1"`, link)
+	return runAdminShell("rm -f", link)
+}
+
+func adminShellScriptArgs(command string, args ...string) []string {
+	quoted := make([]string, len(args))
+	for i := range args {
+		quoted[i] = fmt.Sprintf(`" & quoted form of (item %d of argv) & "`, i+1)
+	}
+	line := fmt.Sprintf(`do shell script "%s %s" with administrator privileges`, command, strings.Join(quoted, " "))
+	if len(args) == 0 {
+		line = fmt.Sprintf(`do shell script "%s" with administrator privileges`, command)
+	}
+	script := []string{"-e", "on run argv", "-e", line, "-e", "end run"}
+	return append(script, args...)
 }
 
 func runAdminShell(command string, args ...string) error {
-	script := []string{"-e", "on run argv", "-e", `do shell script "` + command + `" with administrator privileges`, "-e", "end run"}
-	cmd := exec.Command("/usr/bin/osascript", append(script, args...)...)
+	cmd := exec.Command("/usr/bin/osascript", adminShellScriptArgs(command, args...)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(out), "-128") || strings.Contains(strings.ToLower(string(out)), "user canceled") {

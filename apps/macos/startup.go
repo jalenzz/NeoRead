@@ -33,6 +33,7 @@ func openStartupWindow(onClose func()) *mygo.Window {
 		BackgroundColor:      "light-dark(#ffffff, #211e21)",
 	})
 	win.Page().LoadHTML(startupHTML, "")
+	win.Page().SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
 	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) { e.PreventDefault() })
 	win.OnClose(func(e *mygo.CloseEvent) {

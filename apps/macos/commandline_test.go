@@ -63,3 +63,17 @@ func TestCommandLineRefusesForeignFile(t *testing.T) {
 		t.Fatal("expected conflict")
 	}
 }
+
+func TestAdminShellScriptArgsUsesQuotedArgv(t *testing.T) {
+	args := adminShellScriptArgs("mkdir -p /usr/local/bin && ln -sfn", "/Applications/NeoRead Beta.app/Contents/Resources/bin/neoread", "/usr/local/bin/neoread")
+	if len(args) != 8 {
+		t.Fatalf("unexpected args length: %#v", args)
+	}
+	wantLine := `do shell script "mkdir -p /usr/local/bin && ln -sfn " & quoted form of (item 1 of argv) & " " & quoted form of (item 2 of argv) & "" with administrator privileges`
+	if args[3] != wantLine {
+		t.Fatalf("got %q\nwant %q", args[3], wantLine)
+	}
+	if args[6] != "/Applications/NeoRead Beta.app/Contents/Resources/bin/neoread" || args[7] != "/usr/local/bin/neoread" {
+		t.Fatalf("unexpected trailing argv: %#v", args[6:])
+	}
+}

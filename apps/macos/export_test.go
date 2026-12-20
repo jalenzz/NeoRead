@@ -19,6 +19,13 @@ func TestCommitExportFileWritesExactBytes(t *testing.T) {
 	if string(got) != string([]byte{1, 2, 3}) {
 		t.Fatalf("got %v", got)
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o044 == 0 {
+		t.Fatalf("exported file should remain readable (not 0600), got %o", info.Mode().Perm())
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)

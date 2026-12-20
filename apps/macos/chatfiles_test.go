@@ -68,3 +68,61 @@ func TestChatFilesRejectUnsupportedOpen(t *testing.T) {
 		t.Fatal("unsupported type should not be remembered")
 	}
 }
+
+func TestChatFilesRememberBytesRejectsPathTraversalBeforeWrite(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "cache", "chat-files")
+	store := newChatFileStore(filepath.Join(root, "paths.json"))
+	escaped := filepath.Join(root, "pwn.pdf")
+
+	for _, badIDs := range [][]string{
+		{"../.."},
+		{"../../.."},
+		{"local-valid", "../escape"},
+		{"local-1", "local-2", "local-3"},
+		{"not-local-123"},
+	} {
+		if err := store.rememberBytes(badIDs, "pwn.pdf", []byte("%PDF"), cacheDir); err != nil {
+			t.Fatalf("unexpected error for %v: %v", badIDs, err)
+		}
+	}
+	if _, err := os.Stat(escaped); !os.IsNotExist(err) {
+		t.Fatalf("traversal wrote outside cache dir: %v", err)
+	}
+	if _, err := os.Stat(cacheDir); !os.IsNotExist(err) {
+		t.Fatalf("cache dir should not be created for invalid ids: %v", err)
+	}
+}
+
+func TestChatFilesConcurrentRememberAndKnown(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "doc.pdf")
+	if err := os.WriteFile(file, []byte("%PDF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newChatFileStore(filepath.Join(dir, "paths.json"))
+	done := make(chan error, 8)
+	for i := 0; i < 4; i++ {
+		id := "local-" + string(rune('a'+i)) + "000"
+		go func() {
+			for j := 0; j < 20; j++ {
+				if err := store.remember([]string{id}, file); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+		go func() {
+			for j := 0; j < 20; j++ {
+				_ = store.known([]string{id})
+			}
+			done <- nil
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
