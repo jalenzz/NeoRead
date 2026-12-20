@@ -36,21 +36,21 @@ type pendingLibraryMove struct {
 }
 
 type lifecycleHooks struct {
-	quit                 func()
-	relaunch             func()
-	stopBackend          func() error
-	validateLibrary      func(destination, binary string) error
-	migrateLibrary       func(source, destination, binary string) error
-	saveLibrary          func(userData, destination string) error
-	flush                func(win *mygo.Window) flushResult
-	confirmFlushFailure  func(win *mygo.Window, detail string) bool // true = continue exit
-	notifyNoteDiscarded  func(win *mygo.Window)
-	notifyMoveFailure    func(win *mygo.Window, existing bool, err error)
-	hideWindow           func(win *mygo.Window)
-	showWindow           func(win *mygo.Window)
-	closeWindow          func(win *mygo.Window)
-	destroyWindow        func(win *mygo.Window)
-	isDarwin             bool
+	quit                func()
+	relaunch            func()
+	stopBackend         func() error
+	validateLibrary     func(destination, binary string) error
+	migrateLibrary      func(source, destination, binary string) error
+	saveLibrary         func(userData, destination string) error
+	flush               func(win *mygo.Window) flushResult
+	confirmFlushFailure func(win *mygo.Window, detail string) bool // true = continue exit
+	notifyNoteDiscarded func(win *mygo.Window)
+	notifyMoveFailure   func(win *mygo.Window, existing bool, err error)
+	hideWindow          func(win *mygo.Window)
+	showWindow          func(win *mygo.Window)
+	closeWindow         func(win *mygo.Window)
+	destroyWindow       func(win *mygo.Window)
+	isDarwin            bool
 }
 
 type appState struct {

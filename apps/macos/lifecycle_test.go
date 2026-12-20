@@ -206,7 +206,7 @@ func TestMoveLibraryFlushesBeforeStoppingBackendAndMigrating(t *testing.T) {
 			mu.Unlock()
 			return nil
 		},
-		hideWindow:    func(*mygo.Window) { t.Error("move library should keep window visible during flush/migration") },
+		hideWindow: func(*mygo.Window) { t.Error("move library should keep window visible during flush/migration") },
 		destroyWindow: func(*mygo.Window) {
 			mu.Lock()
 			steps = append(steps, "destroy")
