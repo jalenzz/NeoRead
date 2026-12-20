@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -331,7 +332,84 @@ func TestAuthBoundaries(t *testing.T) {
 		if w.Header().Get("Access-Control-Allow-Origin") != "mygo://localhost" {
 			t.Fatal(w.Header().Get("Access-Control-Allow-Origin"))
 		}
+		if !strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
+			t.Fatal(w.Header().Get("Access-Control-Allow-Headers"))
+		}
 	})
+	t.Run("foreign mygo origin", func(t *testing.T) {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:17840/api/documents", nil)
+		r.Header.Set("Authorization", "Bearer test-secret")
+		r.Header.Set("Origin", "mygo://evil.example")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatal(w.Code)
+		}
+	})
+}
+
+func TestMygoHostedPageCrossOriginAPI(t *testing.T) {
+	s := testServer(t)
+	server := httptest.NewServer(s.Handler())
+	t.Cleanup(server.Close)
+
+	preflight, err := http.NewRequest(http.MethodOptions, server.URL+"/api/documents", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight.Header.Set("Origin", "mygo://localhost")
+	preflight.Header.Set("Access-Control-Request-Method", "GET")
+	preflight.Header.Set("Access-Control-Request-Headers", "authorization")
+	preflightResponse, err := http.DefaultClient.Do(preflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflightResponse.Body.Close()
+	if preflightResponse.StatusCode != 204 {
+		t.Fatal(preflightResponse.StatusCode)
+	}
+	if preflightResponse.Header.Get("Access-Control-Allow-Origin") != "mygo://localhost" {
+		t.Fatal(preflightResponse.Header.Get("Access-Control-Allow-Origin"))
+	}
+
+	request, err := http.NewRequest(http.MethodGet, server.URL+"/api/documents", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", "mygo://localhost")
+	request.Header.Set("Authorization", "Bearer test-secret")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatal(response.StatusCode)
+	}
+	if response.Header.Get("Access-Control-Allow-Origin") != "mygo://localhost" {
+		t.Fatal(response.Header.Get("Access-Control-Allow-Origin"))
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(body)), "[") {
+		t.Fatal(string(body))
+	}
+
+	missing, err := http.NewRequest(http.MethodGet, server.URL+"/api/documents", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing.Header.Set("Origin", "mygo://localhost")
+	missingResponse, err := http.DefaultClient.Do(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingResponse.Body.Close()
+	if missingResponse.StatusCode != 401 {
+		t.Fatal(missingResponse.StatusCode)
+	}
 }
 func TestRejectInvalidImports(t *testing.T) {
 	s := testServer(t)
