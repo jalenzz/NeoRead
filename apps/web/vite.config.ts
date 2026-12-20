@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 const hostedPageCSP =
-  "default-src 'self'; script-src 'self' blob: 'unsafe-inline'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; font-src 'self' data: blob:; frame-src 'self' blob: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'";
+  "default-src 'self'; script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; font-src 'self' data: blob:; frame-src 'self' blob: http://127.0.0.1:* http://localhost:*; worker-src 'self' blob:; connect-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'";
 
 export default defineConfig({
   plugins: [
