@@ -63,8 +63,10 @@ func startServer(paths runtimePaths) (*localServer, error) {
 		"--shutdown-on-stdin",
 		"--web", paths.web,
 		"--cite-plugins", paths.citePlugin,
-		"--connector=false",
 	)
+	if !paths.packaged {
+		cmd.Args = append(cmd.Args, "--connector=false")
+	}
 	cmd.Env = append(os.Environ(),
 		"NEOREAD_TOKEN="+token,
 		"NEOREAD_NODE="+paths.node,

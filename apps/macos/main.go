@@ -28,8 +28,13 @@ type appState struct {
 	mu       sync.Mutex
 	desktop  *Desktop
 	server   *localServer
+	recovery *recoveryServer
+	citation *citationService
+	startup  *mygo.Window
 	window   *mygo.Window
 	paths    runtimePaths
+	pageURL  string
+	token    string
 	opening  bool
 	closing  bool
 	flushed  bool
@@ -63,14 +68,19 @@ func main() {
 			go state.openMainWindow()
 		}
 	})
-	mygo.App.OnQuit(func() {
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 		state.mu.Lock()
-		server := state.server
-		state.server = nil
+		win := state.window
+		flushed := state.flushed
+		state.quitting = true
 		state.mu.Unlock()
-		if server != nil {
-			_ = server.stop()
+		if win != nil && !flushed {
+			e.PreventDefault()
+			win.Close()
 		}
+	})
+	mygo.App.OnQuit(func() {
+		state.shutdown()
 	})
 	mygo.App.WhenReady(func() {
 		if os.Getenv("MYGO_GENERATE") != "" {
@@ -94,6 +104,17 @@ func main() {
 }
 
 func (s *appState) start() error {
+	s.mu.Lock()
+	s.startup = openStartupWindow(func() {
+		s.mu.Lock()
+		quitting := s.quitting
+		s.mu.Unlock()
+		if !quitting {
+			mygo.App.Quit()
+		}
+	})
+	s.mu.Unlock()
+
 	userData, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
 		return err
@@ -106,16 +127,43 @@ func (s *appState) start() error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.paths = paths
+	s.mu.Unlock()
+
+	if paths.libraryWarn != "" {
+		recovery, err := startLibraryRecoveryServer(paths.web)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.recovery = recovery
+		s.pageURL = recovery.url
+		s.token = ""
+		s.mu.Unlock()
+		s.desktop.configure(paths, nil)
+		return s.openMainWindow()
+	}
+
 	server, err := startServer(paths)
 	if err != nil {
 		return err
 	}
+	preload, err := preloadScript(startupAppearance{})
+	if err != nil {
+		_ = server.stop()
+		return err
+	}
+	citation := startCitationService(server.url, server.token, preload)
 	s.mu.Lock()
-	s.paths = paths
 	s.server = server
+	s.citation = citation
+	s.pageURL = server.url
+	s.token = server.token
 	pending := append([]string{}, s.pending...)
 	s.pending = nil
 	s.mu.Unlock()
+	s.desktop.configure(paths, citation)
 	go s.watchServer(server)
 	if err := s.openMainWindow(); err != nil {
 		_ = server.stop()
@@ -128,6 +176,26 @@ func (s *appState) start() error {
 		s.flushOpened()
 	}
 	return nil
+}
+
+func (s *appState) shutdown() {
+	s.mu.Lock()
+	citation := s.citation
+	server := s.server
+	recovery := s.recovery
+	s.citation = nil
+	s.server = nil
+	s.recovery = nil
+	s.mu.Unlock()
+	if citation != nil {
+		citation.stop()
+	}
+	if server != nil {
+		_ = server.stop()
+	}
+	if recovery != nil {
+		recovery.stop()
+	}
 }
 
 func (s *appState) watchServer(server *localServer) {
@@ -150,15 +218,19 @@ func (s *appState) watchServer(server *localServer) {
 
 func (s *appState) openMainWindow() error {
 	s.mu.Lock()
-	if s.window != nil || s.opening || s.server == nil {
+	if s.window != nil || s.opening || s.pageURL == "" {
 		s.mu.Unlock()
 		return nil
 	}
 	s.opening = true
 	s.flushed = false
 	s.closing = false
+	pageURL := s.pageURL
+	token := s.token
+	recovery := s.recovery != nil
 	server := s.server
 	paths := s.paths
+	startup := s.startup
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -167,21 +239,30 @@ func (s *appState) openMainWindow() error {
 	}()
 
 	settings := map[string]any{}
-	_ = server.getJSON("/api/settings?startup=1", &settings)
+	if server != nil {
+		_ = server.getJSON("/api/settings?startup=1", &settings)
+	}
 	appearance := appearanceOnly(settings)
 	mygo.Theme.SetSource(themeSource(appearance.Appearance))
 	preload, err := preloadScript(appearance)
 	if err != nil {
 		return err
 	}
-	origin := originOf(server.url)
+	origin := originOf(pageURL)
+	target := pageURL + "/"
+	if recovery {
+		target += "?libraryRecovery=1"
+	} else {
+		target += "#token=" + url.QueryEscape(token)
+	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:                "NeoRead",
-		URL:                  server.url + "/#token=" + url.QueryEscape(server.token),
+		URL:                  target,
 		Width:                1440,
 		Height:               940,
 		MinWidth:             1000,
 		MinHeight:            660,
+		Hidden:               true,
 		TitleBarStyle:        mygo.TitleBarHidden,
 		TrafficLightPosition: &mygo.Point{X: 20, Y: 14},
 		BackgroundColor: windowBackground(appearance.Appearance, appearancePalettes{
@@ -198,10 +279,19 @@ func (s *appState) openMainWindow() error {
 		return nil
 	})
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
-		target, err := url.Parse(e.URL)
-		if err != nil || target.Scheme+"://"+target.Host != origin {
+		parsed, err := url.Parse(e.URL)
+		if err != nil || parsed.Scheme+"://"+parsed.Host != origin {
 			e.PreventDefault()
 		}
+	})
+	win.OnReadyToShow(func() {
+		if startup != nil {
+			startup.Destroy()
+		}
+		s.mu.Lock()
+		s.startup = nil
+		s.mu.Unlock()
+		win.Show()
 	})
 	win.OnClose(func(e *mygo.CloseEvent) {
 		s.handleClose(e)
@@ -242,8 +332,23 @@ func (s *appState) handleClose(e *mygo.CloseEvent) {
 	}
 	s.closing = true
 	win := s.window
+	recovery := s.recovery != nil
 	s.mu.Unlock()
 	e.PreventDefault()
+	if recovery {
+		s.mu.Lock()
+		s.flushed = true
+		s.closing = false
+		quitting := e.Quitting
+		s.mu.Unlock()
+		if win != nil {
+			win.Destroy()
+		}
+		if quitting || runtime.GOOS != "darwin" {
+			mygo.App.Quit()
+		}
+		return
+	}
 	if win != nil && !e.Quitting {
 		win.Hide()
 	}
@@ -276,6 +381,7 @@ func (s *appState) finishClose(win *mygo.Window, quitting bool) {
 		if answer.Button == 0 {
 			s.mu.Lock()
 			s.closing = false
+			s.quitting = false
 			s.mu.Unlock()
 			return
 		}

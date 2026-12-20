@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,15 +16,21 @@ import (
 var documentID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type Desktop struct {
-	mu          sync.Mutex
-	server      *localServer
-	window      *mygo.Window
-	library     string
-	userData    string
-	largePapers map[string]string
-	pending     []openedFiles
-	claimed     bool
-	flushWait   chan flushResult
+	mu             sync.Mutex
+	server         *localServer
+	window         *mygo.Window
+	citation       *citationService
+	printer        *markdownPrint
+	library        string
+	libraryWarning string
+	userData       string
+	binary         string
+	installation   string
+	largePapers    map[string]string
+	pending        []openedFiles
+	claimed        bool
+	flushWait      chan flushResult
+	choosing       bool
 }
 
 type flushResult struct {
@@ -32,7 +39,7 @@ type flushResult struct {
 }
 
 func newDesktop() *Desktop {
-	return &Desktop{largePapers: map[string]string{}}
+	return &Desktop{largePapers: map[string]string{}, printer: newMarkdownPrint()}
 }
 
 func (d *Desktop) attach(server *localServer, window *mygo.Window, library, userData string) {
@@ -42,6 +49,17 @@ func (d *Desktop) attach(server *localServer, window *mygo.Window, library, user
 	d.window = window
 	d.library = library
 	d.userData = userData
+}
+
+func (d *Desktop) configure(paths runtimePaths, citation *citationService) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.library = paths.library
+	d.libraryWarning = paths.libraryWarn
+	d.userData = paths.userData
+	d.binary = paths.server
+	d.installation = paths.installation
+	d.citation = citation
 }
 
 func (d *Desktop) current() (*localServer, *mygo.Window, string) {
@@ -232,6 +250,245 @@ func (d *Desktop) notifyLibrary() {
 	if window != nil {
 		_ = libraryChangedEvent.Emit(window, struct{}{})
 	}
+}
+
+func (d *Desktop) SaveExportFile(name string, data []byte) (bool, error) {
+	_, window, _ := d.current()
+	return saveExportFile(window, name, data)
+}
+
+func (d *Desktop) MarkdownPDF(id, html string) ([]byte, error) {
+	return d.printer.render(id, html)
+}
+
+func (d *Desktop) CancelMarkdownPDF(id string) {
+	d.printer.cancel(id)
+}
+
+func (d *Desktop) LibraryLocation() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.library
+}
+
+func (d *Desktop) LibraryWarning() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.libraryWarning
+}
+
+func (d *Desktop) ImportLibrary() (bool, error) {
+	d.mu.Lock()
+	if d.choosing {
+		d.mu.Unlock()
+		return false, nil
+	}
+	d.choosing = true
+	window := d.window
+	userData := d.userData
+	binary := d.binary
+	installation := d.installation
+	current := d.library
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.choosing = false
+		d.mu.Unlock()
+	}()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:    window,
+		Title:     "选择已有的 NeoRead 书库文件夹",
+		Directory: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return false, err
+	}
+	destination, err := filepath.EvalSymlinks(paths[0])
+	if err != nil {
+		return false, err
+	}
+	if err := assertSafeLibraryPath(destination, installation); err != nil {
+		return false, err
+	}
+	if current != "" {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil && resolved == destination {
+			return false, nil
+		}
+	}
+	if err := validateLibraryDirectory(destination, binary); err != nil {
+		return false, err
+	}
+	answer, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:  window,
+		Type:    mygo.MessageQuestion,
+		Message: "导入已有书库并重启 NeoRead？",
+		Detail:  "书库位置：" + destination + "\n将直接切换到这个书库，原来的书库会保留，不会合并数据。",
+		Buttons: []string{"打开并重启", "取消"},
+	})
+	if err != nil || answer.Button != 0 {
+		return false, err
+	}
+	if err := saveLibraryDirectory(userData, destination); err != nil {
+		return false, err
+	}
+	mygo.App.Relaunch()
+	return true, nil
+}
+
+func (d *Desktop) ResetLibrary() (bool, error) {
+	d.mu.Lock()
+	warning := d.libraryWarning
+	userData := d.userData
+	window := d.window
+	installation := d.installation
+	d.mu.Unlock()
+	if warning == "" {
+		return false, nil
+	}
+	destination := filepath.Join(userData, "library")
+	if err := assertSafeLibraryPath(destination, installation); err != nil {
+		return false, err
+	}
+	existing := hasLibraryDatabase(destination)
+	message := "新建空书库并重启？"
+	button := "新建并重启"
+	detail := "将在默认位置新建空书库：" + destination
+	if existing {
+		message = "改用默认位置的书库并重启？"
+		button = "打开并重启"
+		detail = "将打开默认位置已有的书库：" + destination
+	}
+	answer, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:  window,
+		Type:    mygo.MessageQuestion,
+		Message: message,
+		Detail:  detail + "\n原书库位置不再自动连接。原书库恢复后，可通过“导入书库”重新打开。",
+		Buttons: []string{button, "取消"},
+	})
+	if err != nil || answer.Button != 0 {
+		return false, err
+	}
+	if err := resetLibraryDirectory(userData); err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	mygo.App.Relaunch()
+	return true, nil
+}
+
+func (d *Desktop) MoveLibrary() (bool, error) {
+	d.mu.Lock()
+	if d.libraryWarning != "" || d.choosing {
+		d.mu.Unlock()
+		return false, nil
+	}
+	d.choosing = true
+	window := d.window
+	userData := d.userData
+	binary := d.binary
+	installation := d.installation
+	source := d.library
+	server := d.server
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		d.choosing = false
+		d.mu.Unlock()
+	}()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:            window,
+		Title:             "选择书库保存位置（将在其中新建 NeoRead Library）",
+		Directory:         true,
+		CreateDirectories: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return false, err
+	}
+	parent, err := filepath.EvalSymlinks(paths[0])
+	if err != nil {
+		return false, err
+	}
+	destination := filepath.Join(parent, "NeoRead Library")
+	if err := assertSafeLibraryPath(destination, installation); err != nil {
+		return false, err
+	}
+	if strings.Contains(destination, "?") {
+		return false, fmt.Errorf("书库路径不能包含 ?，请选择其他位置。")
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return false, fmt.Errorf("所选位置已有 NeoRead Library 文件夹，请选择其他位置。")
+	}
+	answer, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:  window,
+		Type:    mygo.MessageQuestion,
+		Message: "迁移书库并重启 NeoRead？",
+		Detail:  "新位置：" + destination + "\nPDF、笔记、批注和阅读记录将一起复制。原书库保留。",
+		Buttons: []string{"迁移并重启", "取消"},
+	})
+	if err != nil || answer.Button != 0 {
+		return false, err
+	}
+	if server != nil {
+		if err := server.stop(); err != nil {
+			_ = server.stop()
+		}
+	}
+	if err := migrateLibrary(source, destination, binary); err != nil {
+		return false, err
+	}
+	if err := saveLibraryDirectory(userData, destination); err != nil {
+		return false, err
+	}
+	mygo.App.Relaunch()
+	return true, nil
+}
+
+func (d *Desktop) FocusWindow() {
+	_, window, _ := d.current()
+	if window == nil {
+		go state.openMainWindow()
+		return
+	}
+	window.Show()
+	window.Focus()
+}
+
+func (d *Desktop) SetCitationVisible(ctx context.Context, visible bool) error {
+	d.mu.Lock()
+	citation := d.citation
+	d.mu.Unlock()
+	if citation == nil {
+		return fmt.Errorf("Invalid sender")
+	}
+	return citation.setVisible(mygo.CallerWindow(ctx), visible)
+}
+
+func (d *Desktop) SetCitationSize(ctx context.Context, width, height float64) error {
+	d.mu.Lock()
+	citation := d.citation
+	d.mu.Unlock()
+	if citation == nil {
+		return fmt.Errorf("Invalid sender")
+	}
+	return citation.setSize(mygo.CallerWindow(ctx), width, height)
+}
+
+func (d *Desktop) CitationReady(ctx context.Context) {
+	d.mu.Lock()
+	citation := d.citation
+	d.mu.Unlock()
+	if citation != nil {
+		citation.ready(mygo.CallerWindow(ctx))
+	}
+}
+
+func (d *Desktop) CompleteCitation(ctx context.Context, transaction, errorText string) error {
+	d.mu.Lock()
+	citation := d.citation
+	d.mu.Unlock()
+	if citation == nil {
+		return fmt.Errorf("Invalid sender")
+	}
+	return citation.complete(mygo.CallerWindow(ctx), transaction, errorText)
 }
 
 func (d *Desktop) importOpened(paths []string) {

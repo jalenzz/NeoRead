@@ -6,19 +6,24 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/egoist/mygo"
 )
 
 type runtimePaths struct {
-	root       string
-	server     string
-	web        string
-	agent      string
-	processor  string
-	citePlugin string
-	node       string
-	library    string
-	logs       string
-	userData   string
+	root         string
+	server       string
+	web          string
+	agent        string
+	processor    string
+	citePlugin   string
+	node         string
+	library      string
+	libraryWarn  string
+	logs         string
+	userData     string
+	installation string
+	packaged     bool
 }
 
 func findRepoRoot(starts ...string) (string, error) {
@@ -71,48 +76,76 @@ func lookNode() (string, error) {
 	return path, nil
 }
 
+func packagedRuntime(resources string) (runtimePaths, bool) {
+	server := filepath.Join(resources, "bin", "neoread-server")
+	if _, err := os.Stat(server); err != nil {
+		return runtimePaths{}, false
+	}
+	node := filepath.Join(resources, "bin", "node")
+	if override := os.Getenv("NEOREAD_NODE"); override != "" {
+		node = override
+	}
+	return runtimePaths{
+		server:       server,
+		web:          filepath.Join(resources, "web"),
+		agent:        filepath.Join(resources, "agent", "dist", "main.mjs"),
+		processor:    filepath.Join(resources, "processor", "main.mjs"),
+		citePlugin:   filepath.Join(resources, "cite-plugins"),
+		node:         node,
+		installation: resources,
+		packaged:     true,
+	}, true
+}
+
 func resolveRuntime(userData, logs string) (runtimePaths, error) {
-	cwd, _ := os.Getwd()
-	exe, _ := os.Executable()
-	root, err := findRepoRoot(cwd, filepath.Dir(exe))
-	if err != nil {
-		return runtimePaths{}, err
-	}
-	node, err := lookNode()
-	if err != nil {
-		return runtimePaths{}, err
-	}
-	server := filepath.Join(root, "apps", "desktop", "bin", "neoread-server")
-	web := filepath.Join(root, "apps", "web", "dist")
-	agent := filepath.Join(root, "apps", "agent", "dist", "main.mjs")
-	processor := filepath.Join(root, "apps", "processor", "dist", "main.mjs")
-	for _, path := range []string{server, web, agent, processor} {
-		if _, err := os.Stat(path); err != nil {
-			return runtimePaths{}, fmt.Errorf("缺少开发产物 %s，请先构建服务、网页、Agent 和处理器", path)
+	var paths runtimePaths
+	if resources, err := mygo.App.Path(mygo.PathResources); err == nil {
+		if packaged, ok := packagedRuntime(resources); ok {
+			paths = packaged
 		}
 	}
-	library := filepath.Join(userData, "library")
-	if err := os.MkdirAll(library, 0o700); err != nil {
+	if paths.server == "" {
+		cwd, _ := os.Getwd()
+		exe, _ := os.Executable()
+		root, err := findRepoRoot(cwd, filepath.Dir(exe))
+		if err != nil {
+			return runtimePaths{}, err
+		}
+		node, err := lookNode()
+		if err != nil {
+			return runtimePaths{}, err
+		}
+		paths = runtimePaths{
+			root:       root,
+			server:     filepath.Join(root, "apps", "desktop", "bin", "neoread-server"),
+			web:        filepath.Join(root, "apps", "web", "dist"),
+			agent:      filepath.Join(root, "apps", "agent", "dist", "main.mjs"),
+			processor:  filepath.Join(root, "apps", "processor", "dist", "main.mjs"),
+			citePlugin: filepath.Join(root, "apps", "cite-plugins"),
+			node:       node,
+		}
+	}
+	for _, path := range []string{paths.server, paths.web, paths.agent, paths.processor, paths.node} {
+		if _, err := os.Stat(path); err != nil {
+			return runtimePaths{}, fmt.Errorf("缺少运行文件 %s", path)
+		}
+	}
+	library, err := libraryDirectory(userData)
+	if err != nil {
+		paths.libraryWarn = err.Error()
+		library = filepath.Join(userData, "library")
+	} else if err := os.MkdirAll(library, 0o700); err != nil {
 		return runtimePaths{}, err
 	}
 	if err := os.MkdirAll(logs, 0o700); err != nil {
 		return runtimePaths{}, err
 	}
-	return runtimePaths{
-		root:       root,
-		server:     server,
-		web:        web,
-		agent:      agent,
-		processor:  processor,
-		citePlugin: filepath.Join(root, "apps", "cite-plugins"),
-		node:       node,
-		library:    library,
-		logs:       logs,
-		userData:   userData,
-	}, nil
+	paths.library = library
+	paths.logs = logs
+	paths.userData = userData
+	return paths, nil
 }
 
 func originOf(raw string) string {
-	raw = strings.TrimRight(raw, "/")
-	return raw
+	return strings.TrimRight(raw, "/")
 }

@@ -50,6 +50,23 @@ func TestAcceptedImport(t *testing.T) {
 	}
 }
 
+func TestValidExportName(t *testing.T) {
+	if !validExportName("notes.pdf") || validExportName("../notes.pdf") || validExportName("a/b.pdf") {
+		t.Fatal("export name check failed")
+	}
+}
+
+func TestLibraryDirectoryDefault(t *testing.T) {
+	dir := t.TempDir()
+	got, err := libraryDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(dir, "library") {
+		t.Fatalf("got %s", got)
+	}
+}
+
 func TestWindowBackground(t *testing.T) {
 	if got := windowBackground("light", appearancePalettes{}, false); got != "#ffffff" {
 		t.Fatal(got)

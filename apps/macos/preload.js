@@ -4,6 +4,7 @@
     close: undefined,
     files: undefined,
     library: undefined,
+    citation: undefined,
   };
   const toBase64 = (bytes) => {
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -14,9 +15,18 @@
     }
     return btoa(binary);
   };
+  const fromBase64 = (value) => {
+    const binary = atob(value);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+    return out;
+  };
   window.neoreadDesktop = {
     platform: "darwin",
     startupAppearance: window.__NEOREAD_STARTUP_APPEARANCE__ || undefined,
+    saveExportFile: (name, bytes) => call("SaveExportFile", name, toBase64(bytes)),
+    markdownPDF: async (id, html) => fromBase64(await call("MarkdownPDF", id, html)),
+    cancelMarkdownPDF: (id) => call("CancelMarkdownPDF", id),
     writeClipboardText: (text) => call("WriteClipboardText", text),
     writeClipboardImage: (data, text) =>
       call("WriteClipboardImage", toBase64(data), text),
@@ -28,6 +38,23 @@
     showDocumentFile: (id, type) => call("ShowDocumentFile", id, type),
     openDocumentFile: (id, type) => call("OpenDocumentFile", id, type),
     openExternal: (url) => call("OpenExternal", url),
+    libraryLocation: () => call("LibraryLocation"),
+    libraryWarning: () => call("LibraryWarning"),
+    importLibrary: () => call("ImportLibrary"),
+    resetLibrary: () => call("ResetLibrary"),
+    moveLibrary: () => call("MoveLibrary"),
+    focusWindow: () => call("FocusWindow"),
+    setCitationVisible: (visible) => call("SetCitationVisible", visible),
+    setCitationSize: (width, height) => call("SetCitationSize", width, height),
+    completeCitation: (transaction, error) =>
+      call("CompleteCitation", transaction, error),
+    onCitationEvent: (callback) => {
+      listeners.citation = callback;
+      void call("CitationReady");
+      return () => {
+        if (listeners.citation === callback) listeners.citation = undefined;
+      };
+    },
     onBeforeClose: (callback) => {
       listeners.close = callback;
       return () => {
@@ -74,5 +101,8 @@
   });
   window.mygo.on("neoread:library-changed", () => {
     listeners.library?.();
+  });
+  window.mygo.on("neoread:citation-event", (event) => {
+    listeners.citation?.(event);
   });
 })();
