@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createConnection } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -112,11 +112,63 @@ async function api(state, path, init = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-async function launch() {
-  if (existsSync(currentPath)) {
-    const current = readJson(currentPath);
-    if (pidAlive(current.pid)) fail("已有验证实例在运行。先 cleanup，不要并行驱动。");
+function automationBin() {
+  const candidates = [
+    process.env.NEOREAD_VERIFY_AUTOMATION,
+    join(homedir(), "go/bin/mygo-automation"),
+    "/opt/homebrew/bin/mygo-automation",
+    "mygo-automation",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (candidate === "mygo-automation") {
+      try {
+        execFileSync("mygo-automation", ["version"], { encoding: "utf8" });
+        return candidate;
+      } catch {
+        continue;
+      }
+    }
+    if (existsSync(candidate)) return candidate;
   }
+  fail("找不到 mygo-automation。安装: go install github.com/egoist/mygo/plugins/automation/cmd/mygo-automation@v1.0.0-beta.14");
+}
+
+function automation(state, args) {
+  try {
+    return execFileSync(automationBin(), args, {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        MYGO_AUTOMATION: state.socket,
+        MYGO_AUTOMATION_SESSION: state.session,
+      },
+    }).trim();
+  } catch (error) {
+    const detail = `${error.stderr || ""}${error.stdout || ""}`.trim();
+    throw new Error(detail || error.message);
+  }
+}
+
+function parseEval(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function macosEval(state, script) {
+  return parseEval(automation(state, ["eval", script]));
+}
+
+function macosPageWindow(state) {
+  const listing = automation(state, ["windows"]);
+  const line = listing.split("\n").find((item) => item.includes("[page]"));
+  if (!line) fail(`mygo 窗口列表里没有页面窗口:\n${listing}`);
+  return line.trim().split(/\s+/)[0];
+}
+
+async function launchWeb() {
   if ((await portOpen(5173)) || (await portOpen(17840))) {
     fail("5173 或 17840 已被占用。pnpm dev 使用固定端口，拒绝接管别人的实例。");
   }
@@ -140,6 +192,7 @@ async function launch() {
   });
   child.unref();
   const state = {
+    mode: "web",
     runId,
     pid: child.pid,
     repoRoot,
@@ -157,9 +210,7 @@ async function launch() {
   writeJson(currentPath, state);
   let readyLine = "";
   await waitFor(async () => {
-    if (!pidAlive(child.pid)) {
-      fail(`pnpm dev 已退出。日志: ${logPath}`);
-    }
+    if (!pidAlive(child.pid)) fail(`pnpm dev 已退出。日志: ${logPath}`);
     if (!existsSync(logPath)) return false;
     const text = readFileSync(logPath, "utf8");
     const match = text.match(/NeoRead: http:\/\/127\.0\.0\.1:5173\/#token=([0-9a-f]+)/);
@@ -179,6 +230,7 @@ async function launch() {
   }, 60000, "API 与页面可用");
   writeJson(currentPath, state);
   writeJson(join(evidenceDir, "launch.json"), {
+    mode: "web",
     runId,
     pid: child.pid,
     webUrl: state.webUrl,
@@ -187,49 +239,164 @@ async function launch() {
     createdLibrary,
     logPath,
   });
-  console.log(JSON.stringify({ ok: true, runId, evidenceDir, webUrl: state.webUrl }, null, 2));
+  console.log(JSON.stringify({ ok: true, mode: "web", runId, evidenceDir, webUrl: state.webUrl }, null, 2));
+}
+
+async function launchMacos() {
+  const pkg = readJson(join(repoRoot, "package.json"));
+  if (!pkg.scripts?.["dev:macos"] || !existsSync(join(repoRoot, "apps/macos/go.mod"))) {
+    fail("当前 checkout 没有 pnpm dev:macos。先切到含 apps/macos 的分支。");
+  }
+  const runId = randomBytes(4).toString("hex");
+  const evidenceDir =
+    process.env.NEOREAD_VERIFY_EVIDENCE ||
+    join(tmpdir(), "neoread-verify-evidence", runId);
+  mkdirSync(evidenceDir, { recursive: true });
+  const logPath = join(evidenceDir, "launch.log");
+  const logFd = openSync(logPath, "a");
+  const socket = join(tmpdir(), `neoread-verify-${runId}.sock`);
+  const session = `neoread-verify-${runId}`;
+  const child = spawn("pnpm", ["dev:macos"], {
+    cwd: repoRoot,
+    detached: true,
+    stdio: ["ignore", logFd, logFd],
+    env: {
+      ...process.env,
+      MYGO_AUTOMATION: socket,
+      PATH: `${join(homedir(), "go/bin")}:${process.env.PATH || ""}`,
+    },
+  });
+  child.unref();
+  const state = {
+    mode: "macos",
+    runId,
+    pid: child.pid,
+    repoRoot,
+    library: "",
+    createdLibrary: false,
+    evidenceDir,
+    logPath,
+    webUrl: "",
+    apiUrl: "",
+    token: "",
+    socket,
+    session,
+    chromePid: 0,
+    chromePort: 0,
+    chromeProfile: "",
+  };
+  writeJson(currentPath, state);
+  await waitFor(() => {
+    if (!pidAlive(child.pid)) fail(`pnpm dev:macos 已退出。日志: ${logPath}`);
+    return existsSync(socket);
+  }, 300000, "pnpm dev:macos 打开 MYGO_AUTOMATION 套接字");
+  automation(state, ["open", "--socket", socket]);
+  let page;
+  await waitFor(async () => {
+    try {
+      page = await macosEval(
+        state,
+        `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, platform: window.neoreadDesktop && window.neoreadDesktop.platform, token: sessionStorage.getItem("neoread-session") || ""})`,
+      );
+      return Boolean(page?.desktop && String(page.href || "").startsWith("http://127.0.0.1:") && page.token);
+    } catch {
+      return false;
+    }
+  }, 120000, "mygo 窗口加载本机 Go 服务并写入 token");
+  const library = await macosEval(state, `(async () => await window.neoreadDesktop.libraryLocation())()`);
+  if (!library) fail("mygo 窗口没有返回书库位置");
+  state.library = library;
+  state.token = page.token;
+  state.webUrl = new URL(page.href).origin;
+  state.apiUrl = state.webUrl;
+  await waitFor(async () => {
+    try {
+      const docs = await api(state, "/api/documents");
+      return Array.isArray(docs);
+    } catch {
+      return false;
+    }
+  }, 60000, "mygo 本机 API 可用");
+  writeJson(currentPath, state);
+  writeJson(join(evidenceDir, "launch.json"), {
+    mode: "macos",
+    runId,
+    pid: child.pid,
+    webUrl: state.webUrl,
+    apiUrl: state.apiUrl,
+    library: state.library,
+    socket,
+    logPath,
+  });
+  console.log(JSON.stringify({ ok: true, mode: "macos", runId, evidenceDir, webUrl: state.webUrl, library: state.library }, null, 2));
+}
+
+async function launch(flags) {
+  if (existsSync(currentPath)) {
+    const current = readJson(currentPath);
+    if (pidAlive(current.pid)) fail("已有验证实例在运行。先 cleanup，不要并行驱动。");
+  }
+  if (flags.macos) await launchMacos();
+  else await launchWeb();
 }
 
 async function doctor() {
   const state = loadCurrent();
   const problems = [];
   if (!pidAlive(state.pid)) problems.push("launch pid 已退出");
-  const vitePids = listenerPid(5173);
-  const apiPids = listenerPid(17840);
-  if (!vitePids.length) problems.push("5173 未监听");
-  if (!apiPids.length) problems.push("17840 未监听");
-  const serverJson = join(state.library, "server.json");
-  if (!existsSync(serverJson)) problems.push("缺少 server.json");
-  else {
-    const info = readJson(serverJson);
-    if (info.token !== state.token) problems.push("server.json token 与本次 launch 不一致");
-    if (info.url !== state.apiUrl) problems.push(`server.json url 不是 ${state.apiUrl}`);
-    if (info.pid && !pidAlive(info.pid)) problems.push("server.json pid 已退出");
-  }
   let documents = [];
+  if (state.mode === "macos") {
+    if (!existsSync(state.socket)) problems.push("缺少 MYGO_AUTOMATION 套接字");
+    try {
+      automation(state, ["open", "--socket", state.socket]);
+      const page = await macosEval(
+        state,
+        `(async () => JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, platform: window.neoreadDesktop && window.neoreadDesktop.platform, library: window.neoreadDesktop ? await window.neoreadDesktop.libraryLocation() : ""}))()`,
+      );
+      if (!page?.desktop) problems.push("窗口没有 window.neoreadDesktop");
+      if (page?.platform !== "darwin") problems.push(`platform 不是 darwin: ${page?.platform}`);
+      if (!String(page?.href || "").startsWith("http://127.0.0.1:")) problems.push(`窗口地址不是本机服务: ${page?.href}`);
+      if (page?.library && page.library !== state.library) problems.push("书库位置与 launch 记录不一致");
+    } catch (error) {
+      problems.push(`mygo automation 失败: ${error.message}`);
+    }
+  } else {
+    const vitePids = listenerPid(5173);
+    const apiPids = listenerPid(17840);
+    if (!vitePids.length) problems.push("5173 未监听");
+    if (!apiPids.length) problems.push("17840 未监听");
+    const serverJson = join(state.library, "server.json");
+    if (!existsSync(serverJson)) problems.push("缺少 server.json");
+    else {
+      const info = readJson(serverJson);
+      if (info.token !== state.token) problems.push("server.json token 与本次 launch 不一致");
+      if (info.url !== state.apiUrl) problems.push(`server.json url 不是 ${state.apiUrl}`);
+      if (info.pid && !pidAlive(info.pid)) problems.push("server.json pid 已退出");
+    }
+    let pageOk = false;
+    try {
+      pageOk = (await fetch(state.webUrl + "/")).ok;
+    } catch {
+      pageOk = false;
+    }
+    if (!pageOk) problems.push("页面 5173 不可用");
+    if (!existsSync(join(skillDir, "node_modules", "playwright-core"))) {
+      problems.push("未安装 playwright-core。运行 pnpm --dir .cursor/skills/verify-neoread install --ignore-workspace。");
+    }
+    if (!existsSync(chromePath)) problems.push(`找不到 Chrome: ${chromePath}`);
+  }
   try {
     documents = await api(state, "/api/documents");
   } catch (error) {
     problems.push(`API 失败: ${error.message}`);
   }
-  let pageOk = false;
-  try {
-    pageOk = (await fetch(state.webUrl + "/")).ok;
-  } catch {
-    pageOk = false;
-  }
-  if (!pageOk) problems.push("页面 5173 不可用");
-  if (!existsSync(join(skillDir, "node_modules", "playwright-core"))) {
-    problems.push("未安装 playwright-core。运行 pnpm --dir .cursor/skills/verify-neoread install --ignore-workspace。");
-  }
-  if (!existsSync(chromePath)) problems.push(`找不到 Chrome: ${chromePath}`);
+  const serverJson = join(state.library, "server.json");
   const report = {
     ok: problems.length === 0,
     problems,
+    mode: state.mode || "web",
     runId: state.runId,
     pid: state.pid,
-    vitePids,
-    apiPids,
     webUrl: state.webUrl,
     apiUrl: state.apiUrl,
     library: state.library,
@@ -319,13 +486,131 @@ function locator(page, flags) {
   fail("需要 --selector，或 --role/--name，或 --label，或 --text");
 }
 
-async function browserCmd(rest, flags) {
-  const state = await ensureChrome(loadCurrent());
+function macosFindScript(flags) {
+  return `
+    (() => {
+      const flags = ${JSON.stringify({
+        selector: flags.selector || "",
+        role: flags.role || "",
+        name: flags.name || "",
+        label: flags.label || "",
+        text: flags.text || "",
+      })};
+      const visible = (node) => node && node.getClientRects().length > 0;
+      if (flags.selector) return document.querySelector(flags.selector);
+      const nodes = [...document.querySelectorAll("button, a, input, textarea, [role], tr, article, label")];
+      return nodes.find((node) => {
+        if (!visible(node)) return false;
+        const label = node.getAttribute("aria-label") || node.getAttribute("placeholder") || (node.textContent || "").trim();
+        if (flags.label && (node.getAttribute("aria-label") === flags.label || node.labels && [...node.labels].some((item) => item.textContent.includes(flags.label)))) return true;
+        if (flags.role && flags.name) {
+          const role = node.getAttribute("role") || (node.tagName === "BUTTON" ? "button" : node.tagName === "TR" ? "row" : node.tagName === "A" ? "link" : "");
+          const tagRole = node.tagName === "BUTTON" ? "button" : node.tagName === "TR" ? "row" : "";
+          return (role === flags.role || tagRole === flags.role) && label.includes(flags.name);
+        }
+        if (flags.text) return (node.textContent || "").includes(flags.text);
+        return false;
+      }) || null;
+    })()
+  `;
+}
+
+async function macosBrowser(state, rest, flags) {
+  automation(state, ["open", "--socket", state.socket]);
   const action = rest[0];
   if (!action) fail("browser 需要动作: goto|click|dblclick|fill|press|wait|screenshot|snapshot");
-  const result = await withPage(state, async (page) => {
+  if (action === "goto") {
+    await waitFor(async () => {
+      await macosEval(
+        state,
+        `(() => {
+          const clickText = (text) => {
+            const node = [...document.querySelectorAll("button, label")].find((n) => (n.textContent || "").includes(text));
+            if (node) node.click();
+          };
+          clickText("中文");
+          clickText("继续");
+          clickText("跳过引导");
+          clickText("我是老用户");
+          document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+          const back = [...document.querySelectorAll("button")].find((n) => ["返回文库", "返回书库"].includes(n.getAttribute("aria-label") || ""));
+          if (back) back.click();
+          return true;
+        })()`,
+      );
+      const ready = await macosEval(
+        state,
+        `JSON.stringify({href: location.href, library: !![...document.querySelectorAll("button")].find((n) => (n.getAttribute("aria-label") || "").includes("切换到"))})`,
+      );
+      return Boolean(ready?.library);
+    }, 30000, "mygo 页面进入书库");
+    const page = await macosEval(state, `JSON.stringify({url: location.href, title: document.title})`);
+    return page;
+  }
+  if (action === "click" || action === "dblclick") {
+    const clicked = await macosEval(
+      state,
+      `(() => { const node = ${macosFindScript(flags)}; if (!node) return false; node.dispatchEvent(new MouseEvent("${action === "dblclick" ? "dblclick" : "click"}", {bubbles: true})); if (${action === "click"}) node.click(); return true; })()`,
+    );
+    if (!clicked) fail("mygo 页面找不到要点的控件");
+    return { clicked: true };
+  }
+  if (action === "fill") {
+    if (flags.value == null) fail("fill 需要 --value");
+    const filled = await macosEval(
+      state,
+      `(() => { const node = ${macosFindScript(flags)}; if (!node) return false; node.focus(); node.value = ${JSON.stringify(String(flags.value))}; node.dispatchEvent(new Event("input", {bubbles: true})); return true; })()`,
+    );
+    if (!filled) fail("mygo 页面找不到要填写的控件");
+    return { filled: true };
+  }
+  if (action === "press") {
+    if (!flags.key) fail("press 需要 --key");
+    await macosEval(
+      state,
+      `document.dispatchEvent(new KeyboardEvent("keydown", {key: ${JSON.stringify(flags.key)}, bubbles: true}))`,
+    );
+    return { pressed: flags.key };
+  }
+  if (action === "wait") {
+    const timeout = Number(flags.timeout || 30000);
+    await waitFor(async () => {
+      if (flags.selector) return Boolean(await macosEval(state, `Boolean(document.querySelector(${JSON.stringify(flags.selector)}))`));
+      if (flags.text) return Boolean(await macosEval(state, `document.body.innerText.includes(${JSON.stringify(flags.text)})`));
+      return Boolean(await macosEval(state, `Boolean(${macosFindScript(flags)})`));
+    }, timeout, "mygo 页面等待目标出现");
+    return { waited: true };
+  }
+  if (action === "screenshot") {
+    const path = resolve(flags.path || join(state.evidenceDir, "screenshot.png"));
+    mkdirSync(dirname(path), { recursive: true });
+    const windowId = macosPageWindow(state);
+    automation(state, ["screenshot", path, "--window", windowId]);
+    return { path };
+  }
+  if (action === "snapshot") {
+    const path = resolve(flags.path || join(state.evidenceDir, "aria.txt"));
+    mkdirSync(dirname(path), { recursive: true });
+    const text = await macosEval(state, `document.body.innerText`);
+    writeFileSync(path, String(text || ""));
+    return { path };
+  }
+  fail(`未知 browser 动作: ${action}`);
+}
+
+async function browserCmd(rest, flags) {
+  const state = loadCurrent();
+  if (state.mode === "macos") {
+    const result = await macosBrowser(state, rest, flags);
+    console.log(JSON.stringify({ ok: true, action: rest[0], evidenceDir: state.evidenceDir, ...result }, null, 2));
+    process.exit(0);
+  }
+  const chromeState = await ensureChrome(state);
+  const action = rest[0];
+  if (!action) fail("browser 需要动作: goto|click|dblclick|fill|press|wait|screenshot|snapshot");
+  const result = await withPage(chromeState, async (page) => {
     if (action === "goto") {
-      const url = flags.url || `${state.webUrl}/#token=${state.token}`;
+      const url = flags.url || `${chromeState.webUrl}/#token=${chromeState.token}`;
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await dismissFirstLanguage(page);
       await dismissTour(page);
@@ -356,13 +641,13 @@ async function browserCmd(rest, flags) {
       return { waited: true };
     }
     if (action === "screenshot") {
-      const path = resolve(flags.path || join(state.evidenceDir, "screenshot.png"));
+      const path = resolve(flags.path || join(chromeState.evidenceDir, "screenshot.png"));
       mkdirSync(dirname(path), { recursive: true });
       await page.screenshot({ path, fullPage: true });
       return { path };
     }
     if (action === "snapshot") {
-      const path = resolve(flags.path || join(state.evidenceDir, "aria.txt"));
+      const path = resolve(flags.path || join(chromeState.evidenceDir, "aria.txt"));
       mkdirSync(dirname(path), { recursive: true });
       const snapshot = await page.locator("body").ariaSnapshot();
       writeFileSync(path, snapshot);
@@ -370,14 +655,14 @@ async function browserCmd(rest, flags) {
     }
     fail(`未知 browser 动作: ${action}`);
   });
-  console.log(JSON.stringify({ ok: true, action, evidenceDir: state.evidenceDir, ...result }, null, 2));
+  console.log(JSON.stringify({ ok: true, action, evidenceDir: chromeState.evidenceDir, ...result }, null, 2));
   process.exit(0);
 }
 
 function cli(rest) {
   const state = loadCurrent();
   const bin = join(repoRoot, "apps/desktop/bin/neoread");
-  if (!existsSync(bin)) fail("缺少 apps/desktop/bin/neoread。launch 会通过 pnpm dev 构建它。");
+  if (!existsSync(bin)) fail("缺少 apps/desktop/bin/neoread。launch 会构建它。");
   const args = rest[0] === "--" ? rest.slice(1) : rest;
   try {
     const stdout = execFileSync(bin, [...args, "--data", state.library], {
@@ -397,6 +682,11 @@ async function cleanup() {
     return;
   }
   const state = readJson(currentPath);
+  if (state.mode === "macos" && state.socket) {
+    try {
+      automation(state, ["close"]);
+    } catch {}
+  }
   if (state.chromePid && pidAlive(state.chromePid)) {
     try {
       process.kill(state.chromePid, "SIGTERM");
@@ -428,15 +718,18 @@ async function cleanup() {
       }
     }
   }
-  const start = Date.now();
-  while (Date.now() - start < 15000) {
-    if (!(await portOpen(5173)) && !(await portOpen(17840))) break;
-    await delay(200);
+  if (state.mode !== "macos") {
+    const start = Date.now();
+    while (Date.now() - start < 15000) {
+      if (!(await portOpen(5173)) && !(await portOpen(17840))) break;
+      await delay(200);
+    }
   }
   if (state.chromeProfile && existsSync(state.chromeProfile)) {
     rmSync(state.chromeProfile, { recursive: true, force: true });
   }
-  if (state.createdLibrary && existsSync(state.library)) {
+  if (state.socket && existsSync(state.socket)) rmSync(state.socket, { force: true });
+  if (state.mode !== "macos" && state.createdLibrary && existsSync(state.library)) {
     rmSync(state.library, { recursive: true, force: true });
   }
   rmSync(currentPath, { force: true });
@@ -447,7 +740,7 @@ async function cleanup() {
         ok: evidenceStillThere,
         evidenceDir: state.evidenceDir,
         evidenceStillThere,
-        libraryRemoved: Boolean(state.createdLibrary),
+        libraryRemoved: state.mode !== "macos" && Boolean(state.createdLibrary),
       },
       null,
       2,
@@ -460,7 +753,7 @@ const argv = process.argv.slice(2);
 const command = argv[0];
 const { flags, rest } = parseArgs(argv.slice(1));
 
-if (command === "launch") await launch();
+if (command === "launch") await launch(flags);
 else if (command === "doctor") await doctor();
 else if (command === "browser") await browserCmd(rest, flags);
 else if (command === "cli") cli(rest);
@@ -469,5 +762,5 @@ else if (command === "evidence") {
   const state = loadCurrent();
   console.log(state.evidenceDir);
 } else {
-  fail("用法: control-neoread launch|doctor|browser|cli|cleanup|evidence");
+  fail("用法: control-neoread launch [--macos]|doctor|browser|cli|cleanup|evidence");
 }

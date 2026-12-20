@@ -10,6 +10,7 @@ After sample books exist, the user opens the sample EPUB and moves through chapt
 
 ## How to get to it (user POV)
 
+- Start NeoRead with `pnpm dev` or `pnpm dev:macos`.
 - Switch to the books library.
 - Open the sample EPUB cover.
 - Use `目录` to choose another chapter.
@@ -31,3 +32,4 @@ Preconditions:
 
 - EPUB positions are chapter paths and block ids, not PDF page numbers. Do not assert `下一页` as EPUB proof.
 - The sample EPUB title is whatever the file metadata provides. Read it from the CLI list.
+- On the mygo path, wait with `browser wait --selector "[data-epub-block]"`. Do not treat a PDF page turn as EPUB proof.

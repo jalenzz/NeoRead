@@ -1,25 +1,28 @@
 ---
 name: verify-neoread
-description: Launch NeoRead with pnpm dev, drive the library and reader UI, and keep proof artifacts. Use when verifying NeoRead user paths, checking a local instance, or capturing screenshots after a change.
+description: Launch NeoRead with pnpm dev or pnpm dev:macos, drive the library and reader, and keep proof artifacts. Use when verifying NeoRead user paths on the web dev server or the macOS mygo shell.
 ---
 
 # Verify NeoRead
 
-Drive the running NeoRead web UI the way a user does. Read [features/README.md](features/README.md) before choosing a path.
+Drive NeoRead the way a user does. Read [features/README.md](features/README.md) before choosing a path.
 
-Primary surface: React library and reader at `http://127.0.0.1:5173`, backed by the loopback API on `127.0.0.1:17840`.
+Two launch paths are first-class:
 
-Other surfaces, not the default for this skill:
+1. `pnpm dev` serves the React UI at `http://127.0.0.1:5173` and the API at `127.0.0.1:17840`. Library: `<repo>/.neoread`.
+2. `pnpm dev:macos` starts the mygo shell in `apps/macos`. The window loads the local Go service on a random loopback port. Library: mygo `PathUserData/library`.
 
-- `pnpm desktop` starts the Electron window. Same product, extra packaging.
-- On the macOS mygo shell branch, `pnpm dev:macos` starts `apps/macos`. That checkout is separate from this `main` skill.
-- `apps/desktop/bin/neoread` is a CLI client of a running instance. Use it for side-effect checks, not as a substitute for the UI path.
+Use path 2 on a checkout that has `apps/macos`. Use path 1 on `main` and other checkouts without the shell. `pnpm desktop` is the Electron window and is not the default here. `apps/desktop/bin/neoread` is a CLI client for side-effect checks.
 
-`pnpm dev` binds fixed ports `5173` and `17840` and always uses `<repo>/.neoread`. Two instances cannot run side by side. If those ports are taken, stop. Do not attach to a session you did not start.
+`pnpm dev` binds fixed ports `5173` and `17840`. Two `pnpm dev` instances cannot run side by side. If those ports are taken, stop. Do not attach to a session you did not start.
+
+`pnpm dev:macos` uses a random API port. Verification sets `MYGO_AUTOMATION` so `mygo-automation` can drive the window. The product command is still `pnpm dev:macos`.
 
 ## Launch
 
-From the repository root:
+From the repository root.
+
+Web path:
 
 ```sh
 .cursor/skills/verify-neoread/scripts/control-neoread launch
@@ -27,21 +30,33 @@ From the repository root:
 
 The helper runs `pnpm dev`, waits until the log prints `NeoRead: http://127.0.0.1:5173/#token=...`, then waits until `GET /api/documents` and the Vite page both succeed.
 
-Ready means usable:
+macOS mygo path:
 
-- Empty `.neoread` is valid. First open seeds the papers library with `Attention Is All You Need`.
-- The page must accept the hash token. A listening port alone is not ready.
-- First launch may download the layout model and PDFium. The helper waits up to 300 seconds.
+```sh
+.cursor/skills/verify-neoread/scripts/control-neoread launch --macos
+```
+
+The helper runs `pnpm dev:macos`, waits for the automation socket, opens the mygo window, and waits until the page has `window.neoreadDesktop`, a `http://127.0.0.1:` URL, and a session token. Ready means the window loaded the local Go service.
+
+Empty libraries seed the papers library with `Attention Is All You Need`. First launch may download the layout model and PDFium. The helper waits up to 300 seconds.
 
 State lives in `$TMPDIR/neoread-verify-current.json`. Evidence goes to `$TMPDIR/neoread-verify-evidence/<runId>/` unless `NEOREAD_VERIFY_EVIDENCE` is set.
 
-Install the browser driver once per checkout:
+Install the web driver once per checkout:
 
 ```sh
 pnpm --dir .cursor/skills/verify-neoread install --ignore-workspace
 ```
 
-Teardown is `cleanup` below. Do not leave `pnpm dev` running after a verification run.
+Install the mygo driver for the pinned shell version:
+
+```sh
+go install github.com/egoist/mygo/plugins/automation/cmd/mygo-automation@v1.0.0-beta.14
+```
+
+In `apps/macos`, `go tool mygo skills` must report MyGo `1.0.0-beta.14`. Drive the running shell with `mygo-automation`, not Chrome.
+
+Teardown is `cleanup` below.
 
 ## Doctor
 
@@ -49,22 +64,25 @@ Teardown is `cleanup` below. Do not leave `pnpm dev` running after a verificatio
 .cursor/skills/verify-neoread/scripts/control-neoread doctor
 ```
 
-Read-only. Checks that this run's pid is alive, ports `5173` and `17840` listen, `.neoread/server.json` matches this run's token, the API returns a document list, the Vite page responds, Chrome exists, and `playwright-core` is installed. Writes `doctor.json` under the evidence directory. Run doctor first whenever a drive step fails.
+Read-only. For `pnpm dev`, checks pid, ports `5173` and `17840`, `.neoread/server.json`, API, Vite page, Chrome, and `playwright-core`. For `pnpm dev:macos`, checks pid, automation socket, `window.neoreadDesktop.platform === "darwin"`, loopback page URL, library path, and API. Writes `doctor.json`. Run doctor first whenever a drive step fails.
 
 ## Drive
 
-All UI actions go through the helper. It opens headless Chrome with a disposable profile and the launch token.
+All UI actions go through the helper.
+
+Web path opens headless Chrome with a disposable profile and the launch token.
+
+macOS path uses `mygo-automation eval` and `screenshot` against the mygo page window.
 
 ```sh
 .cursor/skills/verify-neoread/scripts/control-neoread browser goto
 ```
 
-`goto` loads the token URL. On a fresh library it accepts `继续 / Continue`, then skips the welcome tour with `跳过引导` and `我是老用户～`, then waits for the library switch button.
+`goto` dismisses `继续 / Continue`, the welcome tour, and the release-notes dialog when they appear. If a document tab is open, it clicks `返回文库` or `返回书库`, then waits for the library switch button.
 
 ```sh
-.cursor/skills/verify-neoread/scripts/control-neoread browser click --role button --name "快速查找"
-.cursor/skills/verify-neoread/scripts/control-neoread browser fill --role textbox --name "快速查找" --value "Attention"
-.cursor/skills/verify-neoread/scripts/control-neoread browser click --role button --name "Attention Is All You Need"
+.cursor/skills/verify-neoread/scripts/control-neoread browser click --role row --name "Attention Is All You Need"
+.cursor/skills/verify-neoread/scripts/control-neoread browser click --role button --name "开始阅读"
 .cursor/skills/verify-neoread/scripts/control-neoread browser wait --role button --name "下一页"
 .cursor/skills/verify-neoread/scripts/control-neoread browser screenshot --path "$EVIDENCE/reader.png"
 .cursor/skills/verify-neoread/scripts/control-neoread browser snapshot --path "$EVIDENCE/reader.aria.txt"
@@ -85,23 +103,22 @@ Stable handles:
 - Open paper: button `开始阅读` after selecting the row, or double-click the row, or Enter on the focused row
 - Books empty state: button `看看示例文档`
 - Book cover: button `打开 <title>` or `查看 <title> 的详情`
-- In-document search: tab `搜索`, textbox `搜索文档`
 - Reader paging: buttons `上一页` and `下一页`
-- Import books: button `导入文档` (native file picker)
-- Import papers: button `导入论文`
+- EPUB body: `[data-epub-block]`
 
 Prefer those names over coordinates. Feature recipes live under `features/`.
 
 ## Evidence
 
-Proof uses the real user path. Do not open a document by writing SQLite or by calling import APIs unless the feature file says the CLI is the user path.
+Proof uses the real user path. Do not open a document by writing SQLite. CLI import is a separate entry and does not prove the window path.
 
 Capture:
 
-- The action and the resulting state, not only the last screen
-- An ARIA snapshot and a screenshot with NeoRead UI visible
-- A second view of stored state: `cli -- list --json` or `cli -- status --json`
-- The feature id and entry point in the artifact names
+- The action and the resulting state
+- A screenshot of the reader
+- A text snapshot of the page
+- `cli -- list --json` for stored state
+- The feature id, launch mode, and entry point in the artifact names
 
 Default evidence directory: `$TMPDIR/neoread-verify-evidence/<runId>/`. Print it with:
 
@@ -109,18 +126,16 @@ Default evidence directory: `$TMPDIR/neoread-verify-evidence/<runId>/`. Print it
 .cursor/skills/verify-neoread/scripts/control-neoread evidence
 ```
 
-Mocks are not used. Model calls are out of scope unless a feature file adds them later.
-
 ## Cleanup
 
 ```sh
 .cursor/skills/verify-neoread/scripts/control-neoread cleanup
 ```
 
-Kills only the `pnpm dev` process group and Chrome pid recorded at launch. Never kill by process name. If launch created `.neoread`, cleanup deletes that directory. If `.neoread` already existed, cleanup leaves it. Cleanup never deletes the evidence directory. After cleanup, confirm the evidence path still exists.
+Kills only the process group recorded at launch. Never kill by process name. For `pnpm dev`, cleanup deletes `.neoread` only when launch created it. For `pnpm dev:macos`, cleanup closes the automation session and leaves the mygo library in place. Cleanup never deletes the evidence directory. After cleanup, confirm the evidence path still exists.
 
 ## Helpers
 
-`scripts/control-neoread` is the only helper. Invoke it by the paths above. If `playwright-core` is missing, run `pnpm --dir .cursor/skills/verify-neoread install --ignore-workspace`.
+`scripts/control-neoread` is the only helper. Invoke it by the paths above.
 
-Keep the map honest with `/maintain-verification-skill` after the UI changes.
+Keep the map honest with `/maintain-verification-skill` after the UI or shell changes.
