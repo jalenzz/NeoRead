@@ -3,6 +3,8 @@ package nativeui
 import (
 	"context"
 	"fmt"
+	"math"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -151,7 +153,10 @@ func renderBookGridPane(app *AppStore) {
 			})
 		})
 
-		// Empty state vs virtualized cover GridView.
+		// Empty state vs virtualized cover GridView bound reactively to cardWidth zoom slider.
+		cardStep := ui.NewMemo(func() int {
+			return int(math.Round(cardWidth.Get()/12.0)) * 12
+		})
 		ui.Show(func() bool { return len(filteredBooks.Get()) == 0 }, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(24)).Children(func() {
 				ui.Text("暂无 PDF 书籍").Style(styleSubtitle)
@@ -159,18 +164,26 @@ func renderBookGridPane(app *AppStore) {
 				ui.PrimaryButton("导入 PDF").OnClick(func() { triggerImportPDFDialog(app, "") })
 			})
 		}, func() {
-			ui.GridView(filteredBooks, func(d neoread.Document) string { return d.ID }, func(d neoread.Document, r ui.ListRow) {
-				renderBookCard(app, d, r)
-			}).
-				CellSize(184, 260).
-				Select(app.SelectedDocID).
-				ItemLabel(func(d neoread.Document) string { return docDisplayTitle(d) }).
-				OnActivate(func(d neoread.Document) {
-					app.SelectedDocID.Set(d.ID)
-					app.OpenDocument(d)
-				}).
-				Label("书籍封面网格").
-				Style(s.Width(s.Fill), s.Grow(1), s.Padding(16), s.Gap(16))
+			ui.Box().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.DynamicOn(cardStep.Get, func(w int) {
+					if w < 140 {
+						w = 148
+					}
+					h := int(float64(w) * 1.42)
+					ui.GridView(filteredBooks, func(d neoread.Document) string { return d.ID }, func(d neoread.Document, r ui.ListRow) {
+						renderBookCard(app, d, r)
+					}).
+						CellSize(float32(w), float32(h)).
+						Select(app.SelectedDocID).
+						ItemLabel(func(d neoread.Document) string { return docDisplayTitle(d) }).
+						OnActivate(func(d neoread.Document) {
+							app.SelectedDocID.Set(d.ID)
+							app.OpenDocument(d)
+						}).
+						Label("书籍封面网格").
+						Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(16))
+				})
+			})
 		})
 	})
 }
@@ -180,6 +193,26 @@ func renderBookCard(app *AppStore, d neoread.Document, _ ui.ListRow) {
 	author := strings.TrimSpace(d.Author)
 	if author == "" {
 		author = "未知作者"
+	}
+
+	// Load real PDF cover image asynchronously from disk if available.
+	coverBmp := ui.NewSignalFunc[ui.ImageSource](nil, nil)
+	if app.Host != nil {
+		if coverPath := app.Host.DocumentCoverPath(d); coverPath != "" {
+			c := ui.Current()
+			post := c.Post
+			go func(path string) {
+				raw, err := os.ReadFile(path)
+				if err != nil || len(raw) == 0 {
+					return
+				}
+				bmp, err := ui.DecodeBitmap(raw)
+				if err != nil || bmp == nil {
+					return
+				}
+				post(func() { coverBmp.Set(bmp) })
+			}(coverPath)
+		}
 	}
 
 	ui.Column().
@@ -215,11 +248,11 @@ func renderBookCard(app *AppStore, d neoread.Document, _ ui.ListRow) {
 			m.Item("移至回收站").OnClick(func() { trashDocumentsAsync(app, []string{d.ID}) })
 		}).
 		Children(func() {
-			// Cover surface with single-stage processing badge and reading progress bar.
+			// Cover surface with real cover image (when available), single-stage processing badge, and progress bar.
 			ui.Column().Style(s.Of(
 				s.Width(s.Fill),
 				s.Grow(1),
-				s.Padding(12),
+				s.Padding(8),
 				s.Radius(8),
 				s.Justify(s.SpaceBetween),
 				s.Background(coverTintForID(d.ID)),
@@ -233,6 +266,10 @@ func renderBookCard(app *AppStore, d neoread.Document, _ ui.ListRow) {
 					}
 				})
 
+				ui.Show(func() bool { return coverBmp.Get() != nil }, func() {
+					ui.Image(coverBmp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Grow(1), s.Radius(6))
+				})
+
 				// Single-stage background processing overlay on the cover (hidden once completed).
 				ui.Show(func() bool {
 					p, ok := app.Processing.Get()[d.ID]
@@ -241,18 +278,18 @@ func renderBookCard(app *AppStore, d neoread.Document, _ ui.ListRow) {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(6, 8, 6, 8), s.Radius(6), s.Background(colorBg), s.Gap(4)).Children(func() {
 						ui.Text(func() string {
 							p := app.Processing.Get()[d.ID]
-							stage := p.Label
-							if stage == "" {
-								stage = p.Stage
-							}
+							stage := p.Detail
 							if stage == "" {
 								stage = p.Phase
 							}
 							if p.Status == "failed" {
 								return "处理失败：" + stage
 							}
-							if p.Total > 0 {
-								return fmt.Sprintf("%s (%d/%d)", stage, p.Done, p.Total)
+							if p.Phase == "translating" && p.TranslationsTotal > 0 {
+								return fmt.Sprintf("翻译中 (%d/%d)", p.TranslationsDone, p.TranslationsTotal)
+							}
+							if p.PagesTotal > 0 {
+								return fmt.Sprintf("%s (%d/%d)", stage, p.PagesDone, p.PagesTotal)
 							}
 							if stage == "" {
 								return "正在处理…"

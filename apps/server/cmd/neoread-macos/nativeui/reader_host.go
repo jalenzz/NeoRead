@@ -149,6 +149,9 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 	rightWidth := ui.NewSignal[float32](340)
 
 	initialLoc := DecodePDFLocation(doc.Progress)
+	if pp := app.PendingPage.Peek(); pp > 0 {
+		initialLoc.Page = pp
+	}
 	currentPage := ui.NewSignal(initialLoc.Page)
 	pageCount := ui.NewSignal(1)
 	zoomPct := ui.NewSignal(100)
@@ -201,6 +204,15 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 					annotations.Set(list)
 					if ctrl != nil {
 						ctrl.SetAnnotations(toSlotAnnotations(list))
+						if annID := app.PendingAnnotation.Peek(); annID != "" {
+							for _, a := range list {
+								if a.ID == annID {
+									_ = ctrl.JumpToAnnotation(DecodePDFLocation(a.Location))
+									app.PendingAnnotation.Set("")
+									break
+								}
+							}
+						}
 					}
 				})
 			}
@@ -419,29 +431,42 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 
 			ui.Button(func() string {
 				st := assistance.Get()
-				if st.Translate {
-					if st.Total > 0 {
-						return fmt.Sprintf("翻译中 %d/%d", st.Done, st.Total)
+				if st.IsActive() {
+					if st.TranslationsTotal > 0 {
+						return fmt.Sprintf("暂停翻译 (%d/%d)", st.TranslationsDone, st.TranslationsTotal)
 					}
-					return "关闭翻译"
+					return "暂停翻译"
 				}
-				return "双语翻译"
+				if st.Status == "paused" {
+					return "继续翻译"
+				}
+				return "开始翻译"
 			}).OnClick(func() {
-				next := !assistance.Peek().Translate
+				cur := assistance.Peek()
+				action := "start"
+				if cur.IsActive() {
+					action = "pause"
+				} else if cur.Status == "paused" {
+					action = "resume"
+				}
 				if app.Client == nil {
-					assistance.Set(nativeclient.AssistanceState{Enabled: next, Translate: next})
+					nextStatus := "running"
+					if action == "pause" {
+						nextStatus = "paused"
+					}
+					assistance.Set(nativeclient.AssistanceState{Enabled: action != "pause", Status: nextStatus})
 					return
 				}
-				go func() {
+				go func(act string) {
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
-					st, err := app.Client.SetAssistance(ctx, doc.ID, map[string]any{"enabled": next, "translate": next})
+					st, err := app.Client.SetAssistance(ctx, doc.ID, act)
 					if err != nil {
 						app.Notify(err.Error(), true)
 						return
 					}
 					app.PostUI(func() { assistance.Set(st) })
-				}()
+				}(action)
 			})
 
 			ui.Button("重解析").OnClick(func() { reparseDocumentAsync(app, doc.ID) })
@@ -556,6 +581,9 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 					}
 					ctrl = mounted
 					app.RegisterController(doc.ID, ctrl)
+					if app.PendingPage.Peek() > 0 {
+						c.Post(func() { app.PendingPage.Set(0) })
+					}
 					if pc := ctrl.PageCount(); pc > 0 {
 						c.Post(func() { pageCount.Set(pc) })
 					}

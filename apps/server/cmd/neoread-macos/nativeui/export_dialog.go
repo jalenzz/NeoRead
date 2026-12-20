@@ -32,7 +32,7 @@ func renderExportDocumentDialog(app *AppStore, panel ui.Element) {
 
 		ui.RadioGroup(func() {
 			ui.Radio(exportKind, "annotated-pdf", "带批注 PDF（通过原生 PDF 阅读器写出批注与书签目录）")
-			ui.Radio(exportKind, "translation", "双语 / 译文导出（Markdown / HTML）")
+			ui.Radio(exportKind, "translation", "双语 / 译文导出（Markdown / ZIP 资源包）")
 			ui.Radio(exportKind, "notes-md", "笔记与批注摘要（Markdown）")
 		})
 
@@ -43,9 +43,9 @@ func renderExportDocumentDialog(app *AppStore, panel ui.Element) {
 		ui.Show(func() bool { return exportKind.Get() == "translation" }, func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text("译文格式").Style(styleSmall)
-				ui.SelectNamed(translationFmt, []string{"markdown", "html"}, func(v string) string {
-					if v == "html" {
-						return "HTML"
+				ui.SelectNamed(translationFmt, []string{"markdown", "zip"}, func(v string) string {
+					if v == "zip" {
+						return "ZIP（含图片资源）"
 					}
 					return "Markdown"
 				}).Label("译文导出格式")
@@ -119,7 +119,11 @@ func renderExportDocumentDialog(app *AppStore, panel ui.Element) {
 					go func() {
 						ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 						defer cancel()
-						data, _, err := app.Client.ExportTranslation(ctx, doc.ID, map[string]any{"format": format})
+						var sources []string
+						if format == "zip" {
+							sources = []string{"translation"}
+						}
+						data, _, err := app.Client.ExportTranslation(ctx, doc.ID, format, "", sources)
 						if err != nil {
 							app.PostUI(func() {
 								busy.Set(false)
@@ -128,8 +132,8 @@ func renderExportDocumentDialog(app *AppStore, panel ui.Element) {
 							return
 						}
 						ext := "md"
-						if format == "html" {
-							ext = "html"
+						if format == "zip" {
+							ext = "zip"
 						}
 						if app.Host != nil {
 							outPath, err := app.Host.SaveFileDialog(docDisplayTitle(doc)+"-translation."+ext, ext)

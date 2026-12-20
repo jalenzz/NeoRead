@@ -2,7 +2,6 @@ package nativeui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -129,7 +128,7 @@ func renderDocumentOverviewDialog(app *AppStore, panel ui.Element) {
 	}
 	panel.Label("文档概览").Style(s.Width(640), s.Height(520))
 
-	overview := ui.NewSignal(nativeclient.DocumentOverview{Status: "idle"})
+	overview := ui.NewSignalFunc(nativeclient.DocumentOverview{Status: "idle"}, nil)
 	loading := ui.NewSignal(false)
 	errMsg := ui.NewSignal("")
 	var mdOpts markdown.Options
@@ -206,15 +205,14 @@ func renderDocumentOverviewDialog(app *AppStore, panel ui.Element) {
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(12), s.Radius(8), s.BorderWidth(1), s.BorderColor(colorBorder), s.Background(colorSurface)).Children(func() {
 			markdown.View(func() string {
 				ov := overview.Get()
-				content := strings.TrimSpace(ov.Markdown)
-				if content == "" {
-					content = strings.TrimSpace(ov.Summary)
-				}
-				if content != "" {
+				if content := ov.FormatMarkdown(); content != "" {
 					return content
 				}
 				switch ov.Status {
 				case "running", "queued":
+					if ov.TotalPassages > 0 {
+						return fmt.Sprintf("正在后台生成文档概览（%d / %d 段），请稍候点击刷新…", ov.CompiledPassages, ov.TotalPassages)
+					}
 					return "正在后台生成文档概览，请稍候点击刷新…"
 				case "failed":
 					return "生成失败：" + ov.Error
@@ -249,19 +247,41 @@ func renderProcessingUsageDialog(app *AppStore, panel ui.Element) {
 					reportText.Set("无法读取统计：" + err.Error())
 					return
 				}
-				b, _ := json.MarshalIndent(rep, "", "  ")
-				reportText.Set(string(b))
+				reportText.Set(formatUsageReport(rep))
 			})
 		}()
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(12)).Children(func() {
 		ui.Text("文档处理与模型消耗统计").Style(styleTitle)
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(10), s.Radius(8), s.BorderWidth(1), s.BorderColor(colorBorder), s.Background(colorSurface)).Children(func() {
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Padding(12), s.Radius(8), s.BorderWidth(1), s.BorderColor(colorBorder), s.Background(colorSurface)).Children(func() {
 			ui.Text(reportText).Style(s.FontSize(12))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 			ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
 		})
 	})
+}
+
+func formatUsageReport(rep neoread.UsageReport) string {
+	if len(rep.Calls) == 0 && rep.Total.TotalTokens == 0 {
+		return "暂无模型调用记录。"
+	}
+	cached := int64(0)
+	if rep.Total.CachedInputTokens != nil {
+		cached = *rep.Total.CachedInputTokens
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "总 Token：%d（输入 %d · 输出 %d · 缓存读取 %d）\n", rep.Total.TotalTokens, rep.Total.InputTokens, rep.Total.OutputTokens, cached)
+	fmt.Fprintf(&b, "调用次数：%d（失败 %d · 部分 %d · 未知 %d）\n", len(rep.Calls), rep.FailedCalls, rep.PartialCalls, rep.UnknownCalls)
+	if rep.ElapsedMs > 0 {
+		fmt.Fprintf(&b, "累计耗时：%.1f 秒\n", float64(rep.ElapsedMs)/1000.0)
+	}
+	if len(rep.Stages) > 0 {
+		b.WriteString("\n按阶段耗时：\n")
+		for _, st := range rep.Stages {
+			fmt.Fprintf(&b, "- %s：%.1f 秒\n", st.Stage, float64(st.DurationMs)/1000.0)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }

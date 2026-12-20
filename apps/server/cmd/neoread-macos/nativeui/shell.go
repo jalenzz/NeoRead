@@ -44,23 +44,44 @@ func MainView(app *AppStore) func() {
 			EmptyText:   "没有找到匹配项",
 		}
 
-		// Global window shortcuts.
-		ui.Shortcut(ui.Cmd, ui.KeyK, func() {
-			app.QuickFindOpen.Set(!app.QuickFindOpen.Peek())
+		// Dynamic window shortcuts bound to app.Shortcuts so changes in Settings take immediate effect.
+		shortcutKey := ui.NewMemo(func() string {
+			m := app.Shortcuts.Get()
+			return strings.Join([]string{
+				m["quickFind"],
+				m["openSettings"],
+				m["toggleSidebar"],
+				m["closeTab"],
+			}, "|")
 		})
-		ui.Shortcut(ui.Cmd, ui.KeyComma, func() {
-			app.SettingsOpen.Set(true)
-		})
-		ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
-			app.SidebarCollapsed.Update(func(v bool) bool { return !v })
-		})
-		ui.Shortcut(ui.Cmd, ui.KeyW, func() {
-			if app.ShowReader.Peek() {
-				idx := app.ActiveTab.Peek()
-				if idx >= 0 {
-					app.CloseTab(idx)
+		ui.DynamicOn(shortcutKey.Get, func(_ string) {
+			m := app.Shortcuts.Peek()
+			bind := func(name string, def ui.KeyShortcut, fn func()) {
+				ks := def
+				if raw := strings.TrimSpace(m[name]); raw != "" {
+					if parsed, err := ui.ParseKeyShortcut(raw); err == nil && parsed.Key != 0 {
+						ks = parsed
+					}
 				}
+				ui.Shortcut(ks.Mods, ks.Key, fn)
 			}
+			bind("quickFind", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK}, func() {
+				app.QuickFindOpen.Set(!app.QuickFindOpen.Peek())
+			})
+			bind("openSettings", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma}, func() {
+				app.SettingsOpen.Set(true)
+			})
+			bind("toggleSidebar", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}, func() {
+				app.SidebarCollapsed.Update(func(v bool) bool { return !v })
+			})
+			bind("closeTab", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW}, func() {
+				if app.ShowReader.Peek() {
+					idx := app.ActiveTab.Peek()
+					if idx >= 0 {
+						app.CloseTab(idx)
+					}
+				}
+			})
 		})
 		ui.Shortcut(ui.Cmd, ui.KeyR, func() {
 			if app.Client != nil {
@@ -560,13 +581,7 @@ func switchLibraryMode(app *AppStore, mode string) {
 	app.SelectedIDs.Clear()
 	app.ActiveTag.Set("")
 	app.StatusFilter.Set("")
-	if app.Client != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, _ = app.Client.PutSettings(ctx, map[string]any{"libraryMode": mode})
-		}()
-	}
+	saveSettingsPatch(app, map[string]any{"libraryMode": mode}, "")
 }
 
 func triggerImportPDFDialog(app *AppStore, folder string) {

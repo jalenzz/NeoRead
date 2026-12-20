@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -314,6 +315,36 @@ func (h *nativeHost) DocumentFilePath(doc neoread.Document) string {
 		dir = "papers"
 	}
 	return filepath.Join(lib, dir, doc.ID, "original.pdf")
+}
+
+func (h *nativeHost) DocumentCoverPath(doc neoread.Document) string {
+	h.state.mu.Lock()
+	lib := h.state.paths.library
+	h.state.mu.Unlock()
+	if lib == "" || doc.ID == "" {
+		return ""
+	}
+	dir := "books"
+	if doc.Library == "papers" {
+		dir = "papers"
+	}
+	base := filepath.Join(lib, dir, doc.ID)
+	for _, name := range []string{"cover.png", "cover.jpg", "cover.jpeg", "cover.webp"} {
+		candidate := filepath.Join(base, name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (h *nativeHost) RecordDiagnostic(level, event, detail string, extra map[string]any) {
+	h.state.mu.Lock()
+	logs := h.state.diagnostics
+	h.state.mu.Unlock()
+	if logs != nil {
+		logs.recordEntry("desktop", level, event, detail, extra)
+	}
 }
 
 func (h *nativeHost) Relaunch() {

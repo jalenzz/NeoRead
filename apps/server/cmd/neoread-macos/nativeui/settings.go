@@ -126,14 +126,16 @@ func saveSettingsPatch(app *AppStore, patch map[string]any, toast string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		updated, err := app.Client.PutSettings(ctx, patch)
+		updated, err := app.Client.PatchSettings(ctx, patch)
 		if err != nil {
+			app.LogDiagnostic("error", "native.settings.save_failed", "", nil)
 			app.Notify(err.Error(), true)
 			return
 		}
 		if updated != nil {
 			app.PostUI(func() { app.Settings.Set(updated) })
 		}
+		app.LogDiagnostic("info", "native.settings.saved", "", map[string]any{"keys": len(patch)})
 		if toast != "" {
 			app.Notify(toast, false)
 		}

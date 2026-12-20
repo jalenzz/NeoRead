@@ -202,7 +202,7 @@ func main() {
 		win := state.window
 		state.mu.Unlock()
 		if store != nil && win != nil {
-			store.HandleDeepLink(target.ID, target.Page)
+			store.HandleDeepLink(target.ID, target.Page, target.Annotation)
 			win.Show()
 			win.Focus()
 			return
@@ -690,7 +690,7 @@ func (s *appState) openMainWindow() error {
 	// Replay any deep links queued before the native window opened.
 	if links := s.desktop.TakeLinks(); len(links) > 0 {
 		for _, link := range links {
-			store.HandleDeepLink(link.ID, link.Page)
+			store.HandleDeepLink(link.ID, link.Page, link.Annotation)
 		}
 	}
 	return nil

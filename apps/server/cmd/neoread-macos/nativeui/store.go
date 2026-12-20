@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -107,6 +108,8 @@ type DesktopHost interface {
 	CheckForUpdates() UpdateStatus
 	InstallUpdate() error
 	DocumentFilePath(doc neoread.Document) string
+	DocumentCoverPath(doc neoread.Document) string
+	RecordDiagnostic(level, event, detail string, extra map[string]any)
 	Relaunch()
 }
 
@@ -135,6 +138,23 @@ type FlushResult struct {
 	NoteSaveDiscarded bool
 }
 
+type deepLinkRequest struct {
+	DocID        string
+	Page         int
+	AnnotationID string
+}
+
+// DefaultShortcuts returns the built-in shortcut accelerator map.
+func DefaultShortcuts() map[string]string {
+	return map[string]string{
+		"quickFind":     (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK}).Accelerator(),
+		"openSettings":  (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma}).Accelerator(),
+		"toggleSidebar": (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}).Accelerator(),
+		"closeTab":      (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW}).Accelerator(),
+		"saveNote":      (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}).Accelerator(),
+	}
+}
+
 // AppStore holds the reactive state for the entire native macOS main window.
 type AppStore struct {
 	Client   *nativeclient.Client
@@ -156,21 +176,23 @@ type AppStore struct {
 	InspectorWidth   *ui.Signal[float32]
 
 	// Domain collections (PDF-only; EPUB documents are filtered out)
-	Docs        *ui.Signal[[]neoread.Document]
-	Trash       *ui.Signal[[]neoread.Document]
-	TagBoards   *ui.Signal[[]neoread.TagBoard]
-	Processing  *ui.Signal[map[string]nativeclient.ProcessingItem]
-	SmartCats   *ui.Signal[[]SmartCategory]
-	CustomFolds *ui.Signal[[]string]
-	Settings    *ui.Signal[map[string]any]
-	AIConfig    *ui.Signal[neoread.AIConfig]
-	Providers   *ui.Signal[[]nativeclient.ProviderStatus]
-	OCRStatus   *ui.Signal[map[string]any]
-	GPUStatus   *ui.Signal[map[string]any]
-	JournalCfg  *ui.Signal[map[string]any]
-	Connector   *ui.Signal[nativeclient.ConnectorStatus]
-	Loading     *ui.Signal[bool]
-	LastError   *ui.Signal[string]
+	Docs          *ui.Signal[[]neoread.Document]
+	Trash         *ui.Signal[[]neoread.Document]
+	TagBoards     *ui.Signal[[]neoread.TagBoard]
+	Processing    *ui.Signal[map[string]nativeclient.ProcessingItem]
+	SmartCats     *ui.Signal[[]SmartCategory]
+	CustomFolds   *ui.Signal[[]string]
+	CrossrefEmail *ui.Signal[string]
+	Shortcuts     *ui.Signal[map[string]string]
+	Settings      *ui.Signal[map[string]any]
+	AIConfig      *ui.Signal[neoread.AIConfig]
+	Providers     *ui.Signal[[]nativeclient.ProviderStatus]
+	OCRStatus     *ui.Signal[nativeclient.OCRStatus]
+	GPUStatus     *ui.Signal[nativeclient.GPUStatus]
+	JournalCfg    *ui.Signal[nativeclient.JournalRankConfig]
+	Connector     *ui.Signal[nativeclient.ConnectorStatus]
+	Loading       *ui.Signal[bool]
+	LastError     *ui.Signal[string]
 
 	// Selection & detail state
 	SelectedDocID *ui.Signal[string]
@@ -181,16 +203,18 @@ type AppStore struct {
 	SortDesc      *ui.Signal[bool]
 
 	// Reading workspace tabs
-	OpenTabs    *ui.Signal[[]OpenTab]
-	ActiveTab   *ui.Signal[int] // -1 = library view, >=0 = index in OpenTabs
-	ShowReader  *ui.Signal[bool]
-	ReaderFocus *ui.Signal[string] // docID currently displayed in reader
+	OpenTabs          *ui.Signal[[]OpenTab]
+	ActiveTab         *ui.Signal[int] // -1 = library view, >=0 = index in OpenTabs
+	ShowReader        *ui.Signal[bool]
+	ReaderFocus       *ui.Signal[string] // docID currently displayed in reader
+	PendingPage       *ui.Signal[int]
+	PendingAnnotation *ui.Signal[string]
 
 	// Overlays & modals
 	SettingsOpen    *ui.Signal[bool]
 	SettingsSection *ui.Signal[string]
 	QuickFindOpen   *ui.Signal[bool]
-	ActiveDialog    *ui.Signal[string] // "" | "import-paper" | "zotero" | "endnote" | "category" | "smart-category" | "merge" | "cite-export" | "tag-cleanup" | "tag-board" | "overview" | "export-doc" | "usage"
+	ActiveDialog    *ui.Signal[string]
 	DialogDocID     *ui.Signal[string]
 	DialogBoardID   *ui.Signal[string]
 	StatusBanner    *ui.Signal[string]
@@ -203,6 +227,8 @@ type AppStore struct {
 	dirtyPcts   map[string]float64
 	controllers map[string]pdfslot.Controller
 	toastFn     func(title string, isErr bool)
+	loadedOnce  bool
+	pendingLink *deepLinkRequest
 }
 
 // NewAppStore constructs an AppStore with sensible defaults and empty collections.
@@ -227,21 +253,23 @@ func NewAppStore(client *nativeclient.Client, host DesktopHost, slot pdfslot.Pro
 		InspectorOpen:    ui.NewSignal(true),
 		InspectorWidth:   ui.NewSignal[float32](340),
 
-		Docs:        ui.NewSignalFunc([]neoread.Document{}, nil),
-		Trash:       ui.NewSignalFunc([]neoread.Document{}, nil),
-		TagBoards:   ui.NewSignalFunc([]neoread.TagBoard{}, nil),
-		Processing:  ui.NewSignalFunc(map[string]nativeclient.ProcessingItem{}, nil),
-		SmartCats:   ui.NewSignalFunc([]SmartCategory{}, nil),
-		CustomFolds: ui.NewSignalFunc([]string{}, nil),
-		Settings:    ui.NewSignalFunc(map[string]any{}, nil),
-		AIConfig:    ui.NewSignalFunc(neoread.AIConfig{}, nil),
-		Providers:   ui.NewSignalFunc([]nativeclient.ProviderStatus{}, nil),
-		OCRStatus:   ui.NewSignalFunc(map[string]any{}, nil),
-		GPUStatus:   ui.NewSignalFunc(map[string]any{}, nil),
-		JournalCfg:  ui.NewSignalFunc(map[string]any{}, nil),
-		Connector:   ui.NewSignal(nativeclient.ConnectorStatus{}),
-		Loading:     ui.NewSignal(false),
-		LastError:   ui.NewSignal(""),
+		Docs:          ui.NewSignalFunc([]neoread.Document{}, nil),
+		Trash:         ui.NewSignalFunc([]neoread.Document{}, nil),
+		TagBoards:     ui.NewSignalFunc([]neoread.TagBoard{}, nil),
+		Processing:    ui.NewSignalFunc(map[string]nativeclient.ProcessingItem{}, nil),
+		SmartCats:     ui.NewSignalFunc([]SmartCategory{}, nil),
+		CustomFolds:   ui.NewSignalFunc([]string{}, nil),
+		CrossrefEmail: ui.NewSignal(""),
+		Shortcuts:     ui.NewSignalFunc(DefaultShortcuts(), nil),
+		Settings:      ui.NewSignalFunc(map[string]any{}, nil),
+		AIConfig:      ui.NewSignalFunc(neoread.AIConfig{}, nil),
+		Providers:     ui.NewSignalFunc([]nativeclient.ProviderStatus{}, nil),
+		OCRStatus:     ui.NewSignal(nativeclient.OCRStatus{}),
+		GPUStatus:     ui.NewSignal(nativeclient.GPUStatus{}),
+		JournalCfg:    ui.NewSignalFunc(nativeclient.JournalRankConfig{FilterMode: "include", Selected: []string{}}, nil),
+		Connector:     ui.NewSignal(nativeclient.ConnectorStatus{}),
+		Loading:       ui.NewSignal(false),
+		LastError:     ui.NewSignal(""),
 
 		SelectedDocID: ui.NewSignal(""),
 		SelectedIDs:   ui.NewSet[string](),
@@ -250,10 +278,12 @@ func NewAppStore(client *nativeclient.Client, host DesktopHost, slot pdfslot.Pro
 		SortColumn:    ui.NewSignal("createdAt"),
 		SortDesc:      ui.NewSignal(true),
 
-		OpenTabs:    ui.NewSignalFunc([]OpenTab{}, nil),
-		ActiveTab:   ui.NewSignal(-1),
-		ShowReader:  ui.NewSignal(false),
-		ReaderFocus: ui.NewSignal(""),
+		OpenTabs:          ui.NewSignalFunc([]OpenTab{}, nil),
+		ActiveTab:         ui.NewSignal(-1),
+		ShowReader:        ui.NewSignal(false),
+		ReaderFocus:       ui.NewSignal(""),
+		PendingPage:       ui.NewSignal(0),
+		PendingAnnotation: ui.NewSignal(""),
 
 		SettingsOpen:    ui.NewSignal(false),
 		SettingsSection: ui.NewSignal("general"),
@@ -267,6 +297,28 @@ func NewAppStore(client *nativeclient.Client, host DesktopHost, slot pdfslot.Pro
 		dirtyLocs:   map[string]pdfslot.Location{},
 		dirtyPcts:   map[string]float64{},
 		controllers: map[string]pdfslot.Controller{},
+	}
+}
+
+// LogDiagnostic emits a safe structured diagnostic event via both DesktopHost and slog.
+func (a *AppStore) LogDiagnostic(level, event, detail string, extra map[string]any) {
+	if a.Host != nil {
+		a.Host.RecordDiagnostic(level, event, detail, extra)
+	}
+	attrs := make([]any, 0, len(extra)*2+2)
+	if detail != "" {
+		attrs = append(attrs, "detail", detail)
+	}
+	for k, v := range extra {
+		attrs = append(attrs, k, v)
+	}
+	switch level {
+	case "error":
+		slog.Error(event, attrs...)
+	case "warn":
+		slog.Warn(event, attrs...)
+	default:
+		slog.Info(event, attrs...)
 	}
 }
 
@@ -320,23 +372,36 @@ func FilterPDFDocuments(docs []neoread.Document) []neoread.Document {
 	return out
 }
 
-// RefreshAll loads documents, trash, tag boards, processing status, settings, and system status.
+func (a *AppStore) loadAllTrash(ctx context.Context) []neoread.Document {
+	var all []neoread.Document
+	for _, lib := range []string{ModePapers, ModeBooks} {
+		items, err := a.Client.ListTrash(ctx, lib)
+		if err != nil {
+			a.LogDiagnostic("warn", "native.trash.list_failed", "", map[string]any{"library": lib})
+			continue
+		}
+		all = append(all, FilterPDFDocuments(items)...)
+	}
+	return all
+}
+
+// RefreshAll loads documents, trash, tag boards, processing status, settings, preferences, and system status.
 func (a *AppStore) RefreshAll(ctx context.Context) error {
 	if a.Client == nil || a.Recovery {
 		return nil
 	}
+	started := time.Now()
 	a.PostUI(func() { a.Loading.Set(true) })
 	defer a.PostUI(func() { a.Loading.Set(false) })
 
 	docs, err := a.Client.ListDocuments(ctx)
 	if err != nil {
+		a.LogDiagnostic("error", "native.library.refresh_failed", "", map[string]any{"durationMs": time.Since(started).Milliseconds()})
 		a.PostUI(func() { a.LastError.Set(err.Error()) })
 		return err
 	}
 	pdfDocs := FilterPDFDocuments(docs)
-
-	trash, _ := a.Client.ListTrash(ctx)
-	pdfTrash := FilterPDFDocuments(trash)
+	pdfTrash := a.loadAllTrash(ctx)
 
 	boards, _ := a.Client.ListTagBoards(ctx)
 	procList, _ := a.Client.ListProcessing(ctx)
@@ -355,15 +420,46 @@ func (a *AppStore) RefreshAll(ctx context.Context) error {
 
 	var smartCats []SmartCategory
 	var customFolds []string
+	var crossrefEmail string
 	if prefs, err := a.Client.GetPreferences(ctx, "library"); err == nil && prefs != nil {
-		if raw, ok := prefs["smartCategories"]; ok {
-			if b, err := json.Marshal(raw); err == nil {
-				_ = json.Unmarshal(b, &smartCats)
+		if email, ok := prefs["crossrefEmail"].(string); ok {
+			crossrefEmail = email
+		}
+		// Match internal/neoread/libraries.go: papers.smartCategories & papers.folders.
+		if papersObj, ok := prefs["papers"].(map[string]any); ok {
+			if raw, ok := papersObj["smartCategories"]; ok {
+				if b, err := json.Marshal(raw); err == nil {
+					_ = json.Unmarshal(b, &smartCats)
+				}
+			}
+			if raw, ok := papersObj["folders"]; ok {
+				if b, err := json.Marshal(raw); err == nil {
+					_ = json.Unmarshal(b, &customFolds)
+				}
 			}
 		}
-		if raw, ok := prefs["paperFolders"]; ok {
-			if b, err := json.Marshal(raw); err == nil {
-				_ = json.Unmarshal(b, &customFolds)
+		// Fallback for legacy flat keys if nested keys absent.
+		if len(smartCats) == 0 {
+			if raw, ok := prefs["smartCategories"]; ok {
+				if b, err := json.Marshal(raw); err == nil {
+					_ = json.Unmarshal(b, &smartCats)
+				}
+			}
+		}
+		if len(customFolds) == 0 {
+			if raw, ok := prefs["paperFolders"]; ok {
+				if b, err := json.Marshal(raw); err == nil {
+					_ = json.Unmarshal(b, &customFolds)
+				}
+			}
+		}
+	}
+
+	shortcuts := DefaultShortcuts()
+	if scPrefs, err := a.Client.GetPreferences(ctx, "shortcuts"); err == nil && scPrefs != nil {
+		for k, v := range scPrefs {
+			if str, ok := v.(string); ok {
+				shortcuts[k] = str
 			}
 		}
 	}
@@ -379,6 +475,8 @@ func (a *AppStore) RefreshAll(ctx context.Context) error {
 		if customFolds != nil {
 			a.CustomFolds.Set(customFolds)
 		}
+		a.CrossrefEmail.Set(crossrefEmail)
+		a.Shortcuts.Set(shortcuts)
 		if settings != nil {
 			a.Settings.Set(settings)
 			if lang, ok := settings["language"].(string); ok && (lang == "zh" || lang == "en") {
@@ -393,17 +491,25 @@ func (a *AppStore) RefreshAll(ctx context.Context) error {
 		}
 		a.AIConfig.Set(aiCfg)
 		a.Providers.Set(providers)
-		if ocr != nil {
-			a.OCRStatus.Set(ocr)
-		}
-		if gpu != nil {
-			a.GPUStatus.Set(gpu)
-		}
-		if jrank != nil {
-			a.JournalCfg.Set(jrank)
-		}
+		a.OCRStatus.Set(ocr)
+		a.GPUStatus.Set(gpu)
+		a.JournalCfg.Set(jrank)
 		a.Connector.Set(conn)
 		a.LastError.Set("")
+
+		a.mu.Lock()
+		a.loadedOnce = true
+		deferred := a.pendingLink
+		a.pendingLink = nil
+		a.mu.Unlock()
+		if deferred != nil {
+			a.applyDeepLinkOnUI(*deferred)
+		}
+	})
+	a.LogDiagnostic("info", "native.library.refresh_finish", "", map[string]any{
+		"documents":  len(pdfDocs),
+		"trash":      len(pdfTrash),
+		"durationMs": time.Since(started).Milliseconds(),
 	})
 	return nil
 }
@@ -417,7 +523,7 @@ func (a *AppStore) RefreshLibrary(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	trash, _ := a.Client.ListTrash(ctx)
+	trash := a.loadAllTrash(ctx)
 	boards, _ := a.Client.ListTagBoards(ctx)
 	procList, _ := a.Client.ListProcessing(ctx)
 	procMap := make(map[string]nativeclient.ProcessingItem, len(procList))
@@ -426,7 +532,7 @@ func (a *AppStore) RefreshLibrary(ctx context.Context) error {
 	}
 	a.PostUI(func() {
 		a.Docs.Set(FilterPDFDocuments(docs))
-		a.Trash.Set(FilterPDFDocuments(trash))
+		a.Trash.Set(trash)
 		a.TagBoards.Set(boards)
 		a.Processing.Set(procMap)
 	})
@@ -604,6 +710,7 @@ func (a *AppStore) FlushDocument(ctx context.Context, docID string) FlushResult 
 	if a.Client == nil {
 		return FlushResult{}
 	}
+	started := time.Now()
 	a.mu.Lock()
 	noteBody, hasNote := a.dirtyNotes[docID]
 	loc, hasLoc := a.dirtyLocs[docID]
@@ -615,6 +722,7 @@ func (a *AppStore) FlushDocument(ctx context.Context, docID string) FlushResult 
 		if _, err := a.Client.SaveNote(ctx, docID, noteBody); err != nil {
 			result.Err = err
 			result.NoteSaveDiscarded = true
+			a.LogDiagnostic("error", "native.flush.note_failed", "", map[string]any{"documentId": docID, "durationMs": time.Since(started).Milliseconds()})
 		} else {
 			a.mu.Lock()
 			if a.dirtyNotes[docID] == noteBody {
@@ -628,14 +736,20 @@ func (a *AppStore) FlushDocument(ctx context.Context, docID string) FlushResult 
 			"progress":   EncodePDFLocation(loc),
 			"percentage": pct,
 		}
-		if _, err := a.Client.UpdateDocument(ctx, docID, patch); err != nil && result.Err == nil {
-			result.Err = err
-		} else if err == nil {
+		if _, err := a.Client.UpdateDocument(ctx, docID, patch); err != nil {
+			if result.Err == nil {
+				result.Err = err
+			}
+			a.LogDiagnostic("error", "native.flush.progress_failed", "", map[string]any{"documentId": docID, "durationMs": time.Since(started).Milliseconds()})
+		} else {
 			a.mu.Lock()
 			delete(a.dirtyLocs, docID)
 			delete(a.dirtyPcts, docID)
 			a.mu.Unlock()
 		}
+	}
+	if (hasNote || hasLoc) && result.Err == nil {
+		a.LogDiagnostic("info", "native.flush.finish", "", map[string]any{"documentId": docID, "durationMs": time.Since(started).Milliseconds()})
 	}
 	return result
 }
@@ -670,6 +784,7 @@ func (a *AppStore) ImportPaths(ctx context.Context, paths []string, folder strin
 	if a.Client == nil {
 		return 0, fmt.Errorf("本地服务未就绪")
 	}
+	started := time.Now()
 	mode := a.LibraryMode.Peek()
 	imported := 0
 	var firstErr error
@@ -688,6 +803,12 @@ func (a *AppStore) ImportPaths(ctx context.Context, paths []string, folder strin
 	if imported > 0 {
 		_ = a.RefreshLibrary(ctx)
 	}
+	a.LogDiagnostic("info", "native.import.finish", "", map[string]any{
+		"library":    mode,
+		"imported":   imported,
+		"failed":     firstErr != nil,
+		"durationMs": time.Since(started).Milliseconds(),
+	})
 	return imported, firstErr
 }
 
@@ -717,33 +838,81 @@ func (a *AppStore) OpenFilesFromOS(ctx context.Context, paths []string) {
 	}
 }
 
-// HandleDeepLink handles neoread:// links (open document / page / citation).
-func (a *AppStore) HandleDeepLink(docID string, page int) {
+// HandleDeepLink handles neoread:// links (open document / page / annotation).
+// If the library has not completed initial hydration yet, the link is deferred
+// and automatically applied as soon as RefreshAll finishes.
+func (a *AppStore) HandleDeepLink(docID string, page int, annotationID string) {
+	req := deepLinkRequest{DocID: docID, Page: page, AnnotationID: annotationID}
 	a.PostUI(func() {
-		doc, ok := a.DocumentByID(docID)
-		if !ok {
-			a.Notify(tr(a.Lang.Peek(), "未找到目标文档", "Target document not found"), true)
+		a.mu.Lock()
+		loaded := a.loadedOnce
+		if !loaded && a.Client != nil {
+			a.pendingLink = &req
+			a.mu.Unlock()
+			a.LogDiagnostic("info", "native.deeplink.deferred", "", map[string]any{"documentId": docID, "page": page, "hasAnnotation": annotationID != ""})
 			return
 		}
-		a.OpenDocument(doc)
-		if page > 0 {
-			if ctrl := a.ActiveController(docID); ctrl != nil {
-				_ = ctrl.GoTo(pdfslot.Location{Page: page})
-			}
-		}
+		a.mu.Unlock()
+		a.applyDeepLinkOnUI(req)
 	})
 }
 
-// SaveLibraryPreferences persists custom paper folders and smart categories.
+func (a *AppStore) applyDeepLinkOnUI(req deepLinkRequest) {
+	doc, ok := a.DocumentByID(req.DocID)
+	if !ok {
+		a.LogDiagnostic("warn", "native.deeplink.not_found", "", map[string]any{"documentId": req.DocID})
+		a.Notify(tr(a.Lang.Peek(), "未找到目标文档", "Target document not found"), true)
+		return
+	}
+	a.PendingPage.Set(req.Page)
+	a.PendingAnnotation.Set(req.AnnotationID)
+	a.OpenDocument(doc)
+	if ctrl := a.ActiveController(req.DocID); ctrl != nil {
+		if req.Page > 0 {
+			_ = ctrl.GoTo(pdfslot.Location{Page: req.Page})
+		}
+	}
+	a.LogDiagnostic("info", "native.deeplink.handled", "", map[string]any{"documentId": req.DocID, "page": req.Page, "hasAnnotation": req.AnnotationID != ""})
+}
+
+// SaveLibraryPreferences safely merges custom paper folders and smart categories
+// into preferences:library under papers.{folders,smartCategories} without
+// overwriting unrelated keys such as crossrefEmail.
 func (a *AppStore) SaveLibraryPreferences(ctx context.Context) error {
 	if a.Client == nil {
 		return nil
 	}
-	payload := map[string]any{
-		"paperFolders":    a.CustomFolds.Peek(),
-		"smartCategories": a.SmartCats.Peek(),
+	folders := slices.Clone(a.CustomFolds.Peek())
+	smarts := slices.Clone(a.SmartCats.Peek())
+	_, err := a.Client.PatchPreferences(ctx, "library", func(m map[string]any) {
+		papersObj, ok := m["papers"].(map[string]any)
+		if !ok || papersObj == nil {
+			papersObj = map[string]any{}
+		}
+		papersObj["folders"] = folders
+		papersObj["smartCategories"] = smarts
+		m["papers"] = papersObj
+	})
+	if err != nil {
+		a.LogDiagnostic("error", "native.preferences.save_failed", "", map[string]any{"key": "library"})
 	}
-	return a.Client.PutPreferences(ctx, "library", payload)
+	return err
+}
+
+// SaveCrossrefEmail safely merges crossrefEmail into preferences:library.
+func (a *AppStore) SaveCrossrefEmail(ctx context.Context, email string) error {
+	email = strings.TrimSpace(email)
+	if a.Client == nil {
+		a.PostUI(func() { a.CrossrefEmail.Set(email) })
+		return nil
+	}
+	_, err := a.Client.PatchPreferences(ctx, "library", func(m map[string]any) {
+		m["crossrefEmail"] = email
+	})
+	if err == nil {
+		a.PostUI(func() { a.CrossrefEmail.Set(email) })
+	}
+	return err
 }
 
 // MatchesDocumentFilter returns whether doc belongs to the active library mode,

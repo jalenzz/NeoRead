@@ -162,9 +162,11 @@ func emptyTrashAsync(app *AppStore) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := app.Client.EmptyTrash(ctx); err != nil {
-			app.Notify(err.Error(), true)
-			return
+		for _, lib := range []string{ModePapers, ModeBooks} {
+			if err := app.Client.EmptyTrash(ctx, lib); err != nil {
+				app.Notify(err.Error(), true)
+				return
+			}
 		}
 		_ = app.RefreshLibrary(ctx)
 		app.Notify("回收站已清空", false)

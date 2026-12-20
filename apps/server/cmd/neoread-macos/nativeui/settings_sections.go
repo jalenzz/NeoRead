@@ -2,7 +2,6 @@ package nativeui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -185,8 +184,13 @@ func renderSettingsTranslation(app *AppStore) {
 	cfg := app.Settings.Peek()
 	aiCfg := app.AIConfig.Peek()
 
-	primaryLang := ui.NewSignal(settingString(cfg, "primaryLanguage", "zh-CN"))
-	autoTranslate := ui.NewSignal(settingBool(cfg, "autoTranslatePapers", false))
+	// Backend server.go strictly validates primaryLanguage ∈ {"zh", "en"}.
+	initLang := settingString(cfg, "primaryLanguage", "zh")
+	if initLang != "zh" && initLang != "en" {
+		initLang = "zh"
+	}
+	primaryLang := ui.NewSignal(initLang)
+	autoTranslate := ui.NewSignal(settingBool(cfg, "autoTranslatePDF", false))
 	bilingualTitle := ui.NewSignal(settingBool(cfg, "paperTitleTranslation", true))
 	initialPrompt := ""
 	if aiCfg.TranslationPrompt != nil {
@@ -202,25 +206,17 @@ func renderSettingsTranslation(app *AppStore) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Text("翻译与提示词").Style(styleTitle)
 
-		settingsRow("母语 / 目标翻译语言", "文档翻译和双语标题默认使用的目标语言", func() {
-			ui.SelectNamed(primaryLang, []string{"zh-CN", "zh-TW", "en", "ja", "ko"}, func(v string) string {
-				switch v {
-				case "zh-TW":
-					return "繁體中文"
-				case "en":
-					return "English"
-				case "ja":
-					return "日本語"
-				case "ko":
-					return "한국어"
-				default:
-					return "简体中文"
+		settingsRow("首语言 / 目标翻译语言", "文档翻译与双语标题使用的目标语言（zh / en）", func() {
+			ui.SelectNamed(primaryLang, []string{"zh", "en"}, func(v string) string {
+				if v == "en" {
+					return "English (en)"
 				}
+				return "中文 (zh)"
 			}).Label("目标翻译语言")
 		})
 
-		settingsRow("导入论文自动翻译", "导入新论文并完成版面解析后自动启动翻译", func() {
-			ui.Switch(autoTranslate, "自动翻译新论文")
+		settingsRow("导入 PDF 自动翻译", "导入新 PDF 并完成版面解析后自动启动翻译", func() {
+			ui.Switch(autoTranslate, "自动翻译新 PDF")
 		})
 
 		settingsRow("论文双语标题", "自动为外文论文生成并展示中文译题", func() {
@@ -245,7 +241,7 @@ func renderSettingsTranslation(app *AppStore) {
 			ui.PrimaryButton("保存翻译设置").OnClick(func() {
 				saveSettingsPatch(app, map[string]any{
 					"primaryLanguage":       primaryLang.Peek(),
-					"autoTranslatePapers":   autoTranslate.Peek(),
+					"autoTranslatePDF":      autoTranslate.Peek(),
 					"paperTitleTranslation": bilingualTitle.Peek(),
 				}, "")
 				nextAI := app.AIConfig.Peek()
@@ -270,7 +266,7 @@ func renderSettingsTranslation(app *AppStore) {
 	})
 }
 
-// 4. OCR & GPU
+// 4. OCR & GPU (typed human-readable status, exact backend actions)
 func renderSettingsOCRGPU(app *AppStore) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Text("OCR 与 GPU 加速").Style(styleTitle)
@@ -278,33 +274,74 @@ func renderSettingsOCRGPU(app *AppStore) {
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("扫描版 PDF OCR").Style(styleSubtitle)
 			ui.Text(func() string {
-				raw, _ := json.Marshal(app.OCRStatus.Get())
-				if len(raw) <= 2 {
-					return "状态：未获取"
-				}
-				return "当前状态：" + string(raw)
+				return formatOCRStatus(app.OCRStatus.Get())
 			}).Style(styleMuted)
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("启用 / 检查 OCR").OnClick(func() { updateOCRAsync(app, "enable") })
-				ui.Button("关闭 OCR").OnClick(func() { updateOCRAsync(app, "disable") })
+			ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+				ui.Button("使用 Apple 系统 OCR").Disabled(func() bool {
+					return !app.OCRStatus.Get().SystemAvailable
+				}).OnClick(func() { updateOCRAsync(app, "use-system") })
+				ui.Button("下载离线 OCR 模型").OnClick(func() { updateOCRAsync(app, "download") })
+				ui.Button("使用 Paddle 离线 OCR").Disabled(func() bool {
+					return app.OCRStatus.Get().ModelState != "ready"
+				}).OnClick(func() { updateOCRAsync(app, "use-paddle") })
 			})
 		})
 
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("本地版面解析 GPU 加速").Style(styleSubtitle)
 			ui.Text(func() string {
-				raw, _ := json.Marshal(app.GPUStatus.Get())
-				if len(raw) <= 2 {
-					return "状态：未获取"
-				}
-				return "当前状态：" + string(raw)
+				return formatGPUStatus(app.GPUStatus.Get())
 			}).Style(styleMuted)
 			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("启用 GPU 加速").OnClick(func() { updateGPUAsync(app, "enable") })
+				ui.Button("启用 GPU 加速").Disabled(func() bool {
+					return !app.GPUStatus.Get().Supported
+				}).OnClick(func() { updateGPUAsync(app, "enable") })
 				ui.Button("仅使用 CPU").OnClick(func() { updateGPUAsync(app, "disable") })
 			})
 		})
 	})
+}
+
+func formatOCRStatus(st nativeclient.OCRStatus) string {
+	engineLabel := "未启用"
+	switch st.Engine {
+	case "system":
+		engineLabel = "Apple 系统 Vision OCR"
+	case "paddle":
+		engineLabel = "Paddle 离线模型"
+	}
+	modelLabel := "未下载"
+	switch st.ModelState {
+	case "ready":
+		modelLabel = "已就绪"
+	case "downloading":
+		if st.TotalBytes > 0 {
+			pct := float64(st.DownloadedBytes) * 100 / float64(st.TotalBytes)
+			modelLabel = fmt.Sprintf("下载中 (%.0f%%)", pct)
+		} else {
+			modelLabel = "下载中…"
+		}
+	case "failed":
+		modelLabel = "下载失败"
+	}
+	sys := "不可用"
+	if st.SystemAvailable {
+		sys = "可用"
+	}
+	return fmt.Sprintf("当前引擎：%s · 系统 OCR：%s · 离线模型：%s", engineLabel, sys, modelLabel)
+}
+
+func formatGPUStatus(st nativeclient.GPUStatus) string {
+	if !st.Supported {
+		if st.Reason == "no_discrete_gpu" {
+			return "当前设备无独立显卡，版面解析将使用 CPU。"
+		}
+		return "当前系统环境不支持 GPU 加速，版面解析将使用 CPU。"
+	}
+	if st.Enabled {
+		return "GPU 加速已开启（支持硬件加速版面解析）。"
+	}
+	return "GPU 加速已关闭（当前使用 CPU 解析）。"
 }
 
 func updateOCRAsync(app *AppStore, action string) {
@@ -349,7 +386,17 @@ func renderSettingsLibrary(app *AppStore) {
 	if app.Host != nil {
 		info = app.Host.LibraryInfo()
 	}
-	refreshStatus := ui.NewSignal("")
+	refreshProgress := ui.NewSignal(nativeclient.PaperRefreshProgress{Status: "idle"})
+
+	if app.Client != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if st, err := app.Client.GetPaperRefreshStatus(ctx); err == nil {
+				app.PostUI(func() { refreshProgress.Set(st) })
+			}
+		}()
+	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Text("书库位置与迁移").Style(styleTitle)
@@ -397,13 +444,13 @@ func renderSettingsLibrary(app *AppStore) {
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("论文元数据批量刷新").Style(styleSubtitle)
 			ui.Text("重新检查书库中缺少 DOI/期刊信息的论文元数据。").Style(styleMuted)
-			ui.Show(func() bool { return refreshStatus.Get() != "" }, func() {
-				ui.Text(refreshStatus).Style(styleSmall)
-			})
+			ui.Text(func() string {
+				return formatPaperRefreshProgress(refreshProgress.Get())
+			}).Style(styleSmall)
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Button("开始批量刷新").OnClick(func() {
 					if app.Client == nil {
-						refreshStatus.Set("已触发刷新")
+						refreshProgress.Set(nativeclient.PaperRefreshProgress{Status: "running"})
 						return
 					}
 					go func() {
@@ -414,8 +461,7 @@ func renderSettingsLibrary(app *AppStore) {
 							app.Notify(err.Error(), true)
 							return
 						}
-						b, _ := json.Marshal(res)
-						app.PostUI(func() { refreshStatus.Set(string(b)) })
+						app.PostUI(func() { refreshProgress.Set(res) })
 					}()
 				})
 			})
@@ -423,12 +469,23 @@ func renderSettingsLibrary(app *AppStore) {
 	})
 }
 
+func formatPaperRefreshProgress(p nativeclient.PaperRefreshProgress) string {
+	switch p.Status {
+	case "running":
+		return fmt.Sprintf("刷新中：已处理 %d / %d（跳过 %d，失败 %d）", p.Processed, p.Total, p.Skipped, p.Failed)
+	case "completed", "done":
+		return fmt.Sprintf("上次刷新完成：共 %d 篇，已处理 %d，跳过 %d，失败 %d", p.Total, p.Processed, p.Skipped, p.Failed)
+	default:
+		return "状态：空闲"
+	}
+}
+
 // 6. Paper Services & Word / WPS Cite Plugins
 func renderSettingsPapersCite(app *AppStore) {
 	jcfg := app.JournalCfg.Peek()
-	cfg := app.Settings.Peek()
-	crossrefEmail := ui.NewSignal(settingString(cfg, "crossrefEmail", ""))
-	easyScholarKey := ui.NewSignal(settingString(jcfg, "apiKey", ""))
+	crossrefEmail := ui.NewSignal(app.CrossrefEmail.Peek())
+	rankEnabled := ui.NewSignal(jcfg.Enabled)
+	easyScholarKey := ui.NewSignal("")
 
 	initialPlugins := CitePluginStatus{}
 	if app.Host != nil {
@@ -441,26 +498,54 @@ func renderSettingsPapersCite(app *AppStore) {
 
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("元数据与期刊分区服务").Style(styleSubtitle)
-			labeledField("CrossRef 联系邮箱（礼貌池提速）", crossrefEmail, "name@example.com")
-			labeledField("EasyScholar 密钥（可选）", easyScholarKey, "用于查询中科院 / CCF / JCR 分区")
+			labeledField("CrossRef 联系邮箱（礼貌池提速，保存于书库偏好）", crossrefEmail, "name@example.com")
+			settingsRow("启用 EasyScholar 期刊分区显示", "在论文库显示中科院 / CCF / JCR 等级徽章", func() {
+				ui.Switch(rankEnabled, "启用期刊分区")
+			})
+			labeledField("EasyScholar SecretKey（留空保持已保存密钥）", easyScholarKey, "输入 EasyScholar 密钥")
 			ui.Row().Style(s.Justify(s.End)).Children(func() {
 				ui.PrimaryButton("保存论文服务配置").OnClick(func() {
-					saveSettingsPatch(app, map[string]any{"crossrefEmail": strings.TrimSpace(crossrefEmail.Peek())}, "")
-					if app.Client != nil {
-						key := strings.TrimSpace(easyScholarKey.Peek())
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-							defer cancel()
-							if res, err := app.Client.PutJournalRankConfig(ctx, map[string]any{"apiKey": key}); err != nil {
-								app.Notify(err.Error(), true)
-							} else {
-								app.PostUI(func() { app.JournalCfg.Set(res) })
-								app.Notify("论文服务配置已保存", false)
-							}
-						}()
-					} else {
-						app.Notify("论文服务配置已保存", false)
+					email := strings.TrimSpace(crossrefEmail.Peek())
+					key := strings.TrimSpace(easyScholarKey.Peek())
+					curRank := app.JournalCfg.Peek()
+					nextRank := nativeclient.JournalRankConfig{
+						Enabled:    rankEnabled.Peek(),
+						FilterMode: curRank.FilterMode,
+						Selected:   curRank.Selected,
 					}
+					if nextRank.FilterMode == "" {
+						nextRank.FilterMode = "include"
+					}
+					if nextRank.Selected == nil {
+						nextRank.Selected = []string{}
+					}
+					if key != "" {
+						nextRank.Key = &key
+					}
+					if app.Client == nil {
+						app.CrossrefEmail.Set(email)
+						app.JournalCfg.Set(nextRank)
+						app.Notify("论文服务配置已保存", false)
+						return
+					}
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						if err := app.SaveCrossrefEmail(ctx, email); err != nil {
+							app.Notify(err.Error(), true)
+							return
+						}
+						res, err := app.Client.PutJournalRankConfig(ctx, nextRank)
+						if err != nil {
+							app.Notify(err.Error(), true)
+							return
+						}
+						app.PostUI(func() {
+							app.JournalCfg.Set(res)
+							easyScholarKey.Set("")
+						})
+						app.Notify("论文服务配置已保存", false)
+					}()
 				})
 			})
 		})
@@ -638,24 +723,32 @@ func renderSettingsConnections(app *AppStore) {
 						testResult.Set("离线测试模式")
 						return
 					}
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					model := strings.TrimSpace(apiModelSig.Peek())
+					if model == "" {
+						testResult.Set("请先填写并保存默认模型 ID 再测试连接")
+						return
+					}
+					testResult.Set("正在检测模型连接…")
+					go func(m string) {
+						ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 						defer cancel()
-						res, err := app.Client.TestConnection(ctx, "api", map[string]any{
-							"protocol": apiProtoSig.Peek(),
-							"url":      strings.TrimSpace(apiURLSig.Peek()),
-							"key":      strings.TrimSpace(apiKeySig.Peek()),
-							"model":    strings.TrimSpace(apiModelSig.Peek()),
-						})
+						capRes, err := app.Client.TestConnection(ctx, "api", m, "text")
 						app.PostUI(func() {
 							if err != nil {
 								testResult.Set("连接失败：" + err.Error())
 								return
 							}
-							b, _ := json.Marshal(res)
-							testResult.Set("连接成功：" + string(b))
+							if capRes.Error != "" {
+								testResult.Set("检测未通过：" + capRes.Error)
+								return
+							}
+							if capRes.Text {
+								testResult.Set("文本能力检测通过")
+							} else {
+								testResult.Set("连接已响应，但文本能力不可用")
+							}
 						})
-					}()
+					}(model)
 				})
 				ui.PrimaryButton("保存模型配置").OnClick(func() {
 					next := app.AIConfig.Peek()
@@ -740,17 +833,27 @@ func renderSettingsNetwork(app *AppStore) {
 	})
 }
 
-// 9. Keyboard Shortcuts (using native ui.ShortcutRecorder)
+// 9. Keyboard Shortcuts (hydrated from & persisted to app.Shortcuts / preferences:shortcuts)
+func parseShortcutOrDefault(m map[string]string, name string, def ui.KeyShortcut) ui.KeyShortcut {
+	if raw := strings.TrimSpace(m[name]); raw != "" {
+		if ks, err := ui.ParseKeyShortcut(raw); err == nil && ks.Key != 0 {
+			return ks
+		}
+	}
+	return def
+}
+
 func renderSettingsShortcuts(app *AppStore) {
-	quickFindKey := ui.NewSignal(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK})
-	settingsKey := ui.NewSignal(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma})
-	sidebarKey := ui.NewSignal(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash})
-	closeTabKey := ui.NewSignal(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW})
-	saveNoteKey := ui.NewSignal(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS})
+	saved := app.Shortcuts.Peek()
+	quickFindKey := ui.NewSignal(parseShortcutOrDefault(saved, "quickFind", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK}))
+	settingsKey := ui.NewSignal(parseShortcutOrDefault(saved, "openSettings", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma}))
+	sidebarKey := ui.NewSignal(parseShortcutOrDefault(saved, "toggleSidebar", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}))
+	closeTabKey := ui.NewSignal(parseShortcutOrDefault(saved, "closeTab", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW}))
+	saveNoteKey := ui.NewSignal(parseShortcutOrDefault(saved, "saveNote", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}))
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Text("快捷键").Style(styleTitle)
-		ui.Text("点击输入框按下组合键录制自定义快捷键，按 Backspace 清除。").Style(styleMuted)
+		ui.Text("点击输入框按下组合键录制自定义快捷键，保存后立即在主窗口生效。").Style(styleMuted)
 
 		shortcutRow("快速查找文档", quickFindKey)
 		shortcutRow("打开设置中心", settingsKey)
@@ -774,6 +877,7 @@ func renderSettingsShortcuts(app *AppStore) {
 					"closeTab":      closeTabKey.Peek().Accelerator(),
 					"saveNote":      saveNoteKey.Peek().Accelerator(),
 				}
+				app.Shortcuts.Set(payload)
 				if app.Client != nil {
 					go func() {
 						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -782,10 +886,11 @@ func renderSettingsShortcuts(app *AppStore) {
 							app.Notify(err.Error(), true)
 							return
 						}
-						app.Notify("快捷键已保存", false)
+						app.LogDiagnostic("info", "native.shortcuts.saved", "", nil)
+						app.Notify("快捷键已保存并生效", false)
 					}()
 				} else {
-					app.Notify("快捷键已保存", false)
+					app.Notify("快捷键已保存并生效", false)
 				}
 			})
 		})
@@ -811,7 +916,6 @@ func renderSettingsSystem(app *AppStore) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
 		ui.Text("命令行、诊断与更新").Style(styleTitle)
 
-		// CLI
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("neoread 命令行工具").Style(styleSubtitle)
 			ui.Text(func() string {
@@ -860,7 +964,6 @@ func renderSettingsSystem(app *AppStore) {
 			})
 		})
 
-		// Usage Summary
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("书库统计").Style(styleSubtitle)
 			ui.Text(func() string {
@@ -879,7 +982,6 @@ func renderSettingsSystem(app *AppStore) {
 			}).Style(styleBody)
 		})
 
-		// Diagnostics Export
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("诊断日志导出").Style(styleSubtitle)
 			ui.Text("导出应用与本地服务的脱敏诊断压缩包，便于排查问题。").Style(styleMuted)
@@ -902,7 +1004,6 @@ func renderSettingsSystem(app *AppStore) {
 			})
 		})
 
-		// Updates
 		ui.Column().Style(styleCard).Children(func() {
 			ui.Text("软件更新").Style(styleSubtitle)
 			ui.Text(func() string {

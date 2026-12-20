@@ -8,9 +8,11 @@ import (
 )
 
 type stubHost struct {
-	info    LibraryInfo
-	opened  []string
-	applied string
+	info      LibraryInfo
+	opened    []string
+	applied   string
+	coverPath string
+	events    []string
 }
 
 func (h *stubHost) OpenPDFDialog(bool) ([]string, error)               { return nil, nil }
@@ -39,6 +41,12 @@ func (h *stubHost) CheckForUpdates() UpdateStatus            { return UpdateStat
 func (h *stubHost) InstallUpdate() error                     { return nil }
 func (h *stubHost) DocumentFilePath(d neoread.Document) string {
 	return "/tmp/" + d.ID + ".pdf"
+}
+func (h *stubHost) DocumentCoverPath(d neoread.Document) string {
+	return h.coverPath
+}
+func (h *stubHost) RecordDiagnostic(level, event, detail string, extra map[string]any) {
+	h.events = append(h.events, event)
 }
 func (h *stubHost) Relaunch() {}
 

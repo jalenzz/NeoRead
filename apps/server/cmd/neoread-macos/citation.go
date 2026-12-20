@@ -186,6 +186,11 @@ func (s *citationService) open(session *citationSession) {
 		},
 		func(errText string) {
 			go func() {
+				if errText != "" {
+					slog.Warn("native.cite.failed", "command", session.command.Command, "client", session.command.Client)
+				} else {
+					slog.Info("native.cite.finish", "command", session.command.Command, "client", session.command.Client)
+				}
 				_ = s.complete(win, session.command.Transaction, errText)
 			}()
 		},

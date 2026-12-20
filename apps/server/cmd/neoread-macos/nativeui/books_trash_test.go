@@ -24,7 +24,7 @@ func TestBooksGridCoverProcessingTagBoardsOverviewAndTrash(t *testing.T) {
 		},
 	})
 	app.Processing.Set(map[string]nativeclient.ProcessingItem{
-		"b1": {DocumentID: "b1", Phase: "layout", Status: "running", Label: "解析版面", Done: 3, Total: 10},
+		"b1": {DocumentID: "b1", Phase: "learning", Status: "running", Detail: "解析版面", PagesDone: 3, PagesTotal: 10},
 	})
 	app.TagBoards.Set([]neoread.TagBoard{
 		{ID: "tb1", Name: "数据库专题", Tags: []string{"storage"}, Match: "any"},
@@ -42,7 +42,7 @@ func TestBooksGridCoverProcessingTagBoardsOverviewAndTrash(t *testing.T) {
 
 	// Clearing processing hides the stage cleanly.
 	app.Processing.Set(map[string]nativeclient.ProcessingItem{
-		"b1": {DocumentID: "b1", Phase: "layout", Status: "done", Label: "解析版面"},
+		"b1": {DocumentID: "b1", Phase: "learning", Status: "done", Detail: "解析版面"},
 	})
 	tt.Frame()
 	if tt.HasText("解析版面 (3/10)") {

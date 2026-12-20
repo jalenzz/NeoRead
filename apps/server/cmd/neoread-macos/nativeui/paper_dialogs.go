@@ -2,7 +2,6 @@ package nativeui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -12,6 +11,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"neoread.local/server/cmd/neoread-macos/nativeclient"
 	"neoread.local/server/internal/neoread"
 )
 
@@ -117,9 +117,12 @@ func renderImportPaperDialog(app *AppStore, panel ui.Element) {
 
 // 2. Zotero Import Dialog.
 func renderZoteroDialog(app *AppStore, panel ui.Element) {
-	panel.Label("从 Zotero 导入").Style(s.Width(540))
+	panel.Label("从 Zotero 导入").Style(s.Width(580))
 	dataDir := ui.NewSignal("")
-	scanSummary := ui.NewSignal("")
+	linkedBase := ui.NewSignal("")
+	autoTranslate := ui.NewSignal(false)
+	scanResult := ui.NewSignalFunc((*nativeclient.ImportScanResult)(nil), nil)
+	progressMsg := ui.NewSignal("")
 	busy := ui.NewSignal(false)
 	errMsg := ui.NewSignal("")
 
@@ -127,21 +130,19 @@ func renderZoteroDialog(app *AppStore, panel ui.Element) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			if res, err := app.Client.ZoteroDefaults(ctx); err == nil {
-				if dir, ok := res["dataDir"].(string); ok && dir != "" {
-					app.PostUI(func() {
-						if dataDir.Peek() == "" {
-							dataDir.Set(dir)
-						}
-					})
-				}
+			if dir, err := app.Client.ZoteroDefaults(ctx); err == nil && dir != "" {
+				app.PostUI(func() {
+					if dataDir.Peek() == "" {
+						dataDir.Set(dir)
+					}
+				})
 			}
 		}()
 	}
 
 	ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
 		ui.Text("从 Zotero 导入").Style(styleTitle)
-		ui.Text("选择本地 Zotero 数据目录（包含 zotero.sqlite 与 storage/），扫描后导入论文与 PDF 附件。").Style(styleMuted)
+		ui.Text("选择本地 Zotero 数据目录（包含 zotero.sqlite 与 storage/），扫描后逐篇导入论文、笔记与批注。").Style(styleMuted)
 
 		ui.Row().Style(s.Gap(8), s.Align(s.End)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
@@ -160,11 +161,50 @@ func renderZoteroDialog(app *AppStore, panel ui.Element) {
 				}()
 			})
 		})
+		labeledField("链接附件根目录（可选）", linkedBase, "若使用了 ZotFile / 链接附件，可填写其根目录")
+		ui.Checkbox(autoTranslate, "导入后自动翻译新论文")
 
-		ui.Show(func() bool { return scanSummary.Get() != "" }, func() {
-			ui.Box().Style(styleCard).Children(func() {
-				ui.Text(scanSummary).Style(styleBody)
+		ui.Show(func() bool { return scanResult.Get() != nil }, func() {
+			ui.Column().Style(s.Of(styleCard, s.Width(s.Fill), s.Gap(6))).Children(func() {
+				ui.Text(func() string {
+					sr := scanResult.Get()
+					if sr == nil {
+						return ""
+					}
+					valid := 0
+					for _, e := range sr.Entries {
+						if e.Issue == "" {
+							valid++
+						}
+					}
+					return fmt.Sprintf("已扫描 %d 条记录，其中 %d 篇 PDF 可直接导入", len(sr.Entries), valid)
+				}).Style(styleBody)
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(140)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.For(func() []nativeclient.ImportScanEntry {
+							if sr := scanResult.Get(); sr != nil {
+								if len(sr.Entries) > 30 {
+									return sr.Entries[:30]
+								}
+								return sr.Entries
+							}
+							return nil
+						}, func(e nativeclient.ImportScanEntry) string { return e.ID }, func(e nativeclient.ImportScanEntry) {
+							line := e.Title
+							if line == "" {
+								line = e.Filename
+							}
+							if e.Issue != "" {
+								line += "（跳过：" + e.Issue + "）"
+							}
+							ui.Text(line).Style(styleSmall)
+						})
+					})
+				})
 			})
+		})
+		ui.Show(func() bool { return progressMsg.Get() != "" }, func() {
+			ui.Text(progressMsg).Style(s.FontSize(12), s.TextColor(colorBrand))
 		})
 		ui.Show(func() bool { return errMsg.Get() != "" }, func() {
 			ui.Text(errMsg).Style(s.FontSize(12), s.TextColor(colorDanger))
@@ -180,44 +220,65 @@ func renderZoteroDialog(app *AppStore, panel ui.Element) {
 				}
 				busy.Set(true)
 				errMsg.Set("")
+				progressMsg.Set("")
+				linked := strings.TrimSpace(linkedBase.Peek())
 				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
-					res, err := app.Client.ScanZotero(ctx, dir)
+					res, err := app.Client.ScanZotero(ctx, dir, linked)
 					app.PostUI(func() {
 						busy.Set(false)
 						if err != nil {
 							errMsg.Set(err.Error())
 							return
 						}
-						raw, _ := json.Marshal(res)
-						scanSummary.Set("扫描完成：" + string(raw))
+						cp := res
+						scanResult.Set(&cp)
 					})
 				}()
 			})
-			ui.PrimaryButton("开始导入").Disabled(busy).OnClick(func() {
-				dir := strings.TrimSpace(dataDir.Peek())
-				if dir == "" || app.Client == nil {
-					errMsg.Set("请先填写 Zotero 数据目录")
+			ui.PrimaryButton("开始导入").Disabled(func() bool { return busy.Get() || scanResult.Get() == nil }).OnClick(func() {
+				sr := scanResult.Peek()
+				if sr == nil || app.Client == nil {
+					errMsg.Set("请先扫描 Zotero 数据目录")
 					return
 				}
 				busy.Set(true)
 				errMsg.Set("")
+				autoTr := autoTranslate.Peek()
 				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 					defer cancel()
-					_, err := app.Client.ImportZotero(ctx, map[string]any{"dataDir": dir})
-					if err == nil {
-						_ = app.RefreshLibrary(ctx)
+					imported, failed := 0, 0
+					var firstErr error
+					for i, entry := range sr.Entries {
+						if entry.Issue != "" {
+							continue
+						}
+						idx := i + 1
+						total := len(sr.Entries)
+						app.PostUI(func() {
+							progressMsg.Set(fmt.Sprintf("正在导入 %d / %d…", idx, total))
+						})
+						if _, err := app.Client.ImportZoteroEntry(ctx, sr.ID, entry.ID, ModePapers, false, autoTr); err != nil {
+							failed++
+							if firstErr == nil {
+								firstErr = err
+							}
+							continue
+						}
+						imported++
 					}
+					_ = app.RefreshLibrary(ctx)
+					app.LogDiagnostic("info", "native.import.zotero_finish", "", map[string]any{"imported": imported, "failed": failed})
 					app.PostUI(func() {
 						busy.Set(false)
-						if err != nil {
-							errMsg.Set(err.Error())
+						if imported == 0 && firstErr != nil {
+							errMsg.Set(firstErr.Error())
 							return
 						}
 						app.ActiveDialog.Set("")
-						app.Notify("Zotero 导入完成", false)
+						app.Notify(fmt.Sprintf("Zotero 导入完成：成功 %d 篇，失败 %d 篇", imported, failed), failed > 0 && imported == 0)
 					})
 				}()
 			})
@@ -227,38 +288,56 @@ func renderZoteroDialog(app *AppStore, panel ui.Element) {
 
 // 3. EndNote Import Dialog.
 func renderEndNoteDialog(app *AppStore, panel ui.Element) {
-	panel.Label("从 EndNote 导入").Style(s.Width(540))
+	panel.Label("从 EndNote 导入").Style(s.Width(580))
 	sourcePath := ui.NewSignal("")
-	scanSummary := ui.NewSignal("")
+	autoTranslate := ui.NewSignal(false)
+	scanResult := ui.NewSignalFunc((*nativeclient.ImportScanResult)(nil), nil)
+	progressMsg := ui.NewSignal("")
 	busy := ui.NewSignal(false)
 	errMsg := ui.NewSignal("")
 
 	ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
 		ui.Text("从 EndNote 导入").Style(styleTitle)
-		ui.Text("选择 EndNote 导出的 XML 文件或 .enl / .Data 书库路径，扫描后批量导入论文。").Style(styleMuted)
+		ui.Text("选择 EndNote 书库目录（包含 .enl 与 .Data），扫描后批量导入论文。").Style(styleMuted)
 
 		ui.Row().Style(s.Gap(8), s.Align(s.End)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Gap(3)).Children(func() {
-				ui.Text("EndNote 源路径").Style(styleSmall)
-				ui.TextInput(sourcePath).Placeholder("/path/to/MyLibrary.enl 或 export.xml").Label("EndNote 源路径").Style(s.Width(s.Fill))
+				ui.Text("EndNote 书库目录").Style(styleSmall)
+				ui.TextInput(sourcePath).Placeholder("/path/to/MyLibrary.Data").Label("EndNote 源路径").Style(s.Width(s.Fill))
 			})
-			ui.Button("选择文件…").OnClick(func() {
+			ui.Button("选择目录…").OnClick(func() {
 				if app.Host == nil {
 					return
 				}
 				go func() {
-					p, err := app.Host.OpenFileDialog("选择 EndNote 文件", []string{"enl", "xml"})
+					p, err := app.Host.OpenFolderDialog("选择 EndNote 书库目录")
 					if err == nil && p != "" {
 						app.PostUI(func() { sourcePath.Set(p) })
 					}
 				}()
 			})
 		})
+		ui.Checkbox(autoTranslate, "导入后自动翻译新论文")
 
-		ui.Show(func() bool { return scanSummary.Get() != "" }, func() {
-			ui.Box().Style(styleCard).Children(func() {
-				ui.Text(scanSummary).Style(styleBody)
+		ui.Show(func() bool { return scanResult.Get() != nil }, func() {
+			ui.Column().Style(s.Of(styleCard, s.Width(s.Fill), s.Gap(6))).Children(func() {
+				ui.Text(func() string {
+					sr := scanResult.Get()
+					if sr == nil {
+						return ""
+					}
+					valid := 0
+					for _, e := range sr.Entries {
+						if e.Issue == "" {
+							valid++
+						}
+					}
+					return fmt.Sprintf("已扫描 %d 条记录，其中 %d 篇 PDF 可直接导入", len(sr.Entries), valid)
+				}).Style(styleBody)
 			})
+		})
+		ui.Show(func() bool { return progressMsg.Get() != "" }, func() {
+			ui.Text(progressMsg).Style(s.FontSize(12), s.TextColor(colorBrand))
 		})
 		ui.Show(func() bool { return errMsg.Get() != "" }, func() {
 			ui.Text(errMsg).Style(s.FontSize(12), s.TextColor(colorDanger))
@@ -269,49 +348,69 @@ func renderEndNoteDialog(app *AppStore, panel ui.Element) {
 			ui.Button("扫描").Disabled(busy).OnClick(func() {
 				p := strings.TrimSpace(sourcePath.Peek())
 				if p == "" || app.Client == nil {
-					errMsg.Set("请先选择 EndNote 文件路径")
+					errMsg.Set("请先选择 EndNote 书库目录")
 					return
 				}
 				busy.Set(true)
 				errMsg.Set("")
+				progressMsg.Set("")
 				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 					defer cancel()
-					res, err := app.Client.ScanEndNote(ctx, map[string]any{"path": p})
+					res, err := app.Client.ScanEndNote(ctx, p)
 					app.PostUI(func() {
 						busy.Set(false)
 						if err != nil {
 							errMsg.Set(err.Error())
 							return
 						}
-						raw, _ := json.Marshal(res)
-						scanSummary.Set("扫描完成：" + string(raw))
+						cp := res
+						scanResult.Set(&cp)
 					})
 				}()
 			})
-			ui.PrimaryButton("开始导入").Disabled(busy).OnClick(func() {
-				p := strings.TrimSpace(sourcePath.Peek())
-				if p == "" || app.Client == nil {
-					errMsg.Set("请先选择 EndNote 文件路径")
+			ui.PrimaryButton("开始导入").Disabled(func() bool { return busy.Get() || scanResult.Get() == nil }).OnClick(func() {
+				sr := scanResult.Peek()
+				if sr == nil || app.Client == nil {
+					errMsg.Set("请先扫描 EndNote 书库")
 					return
 				}
 				busy.Set(true)
 				errMsg.Set("")
+				autoTr := autoTranslate.Peek()
 				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 					defer cancel()
-					_, err := app.Client.ImportEndNote(ctx, map[string]any{"path": p})
-					if err == nil {
-						_ = app.RefreshLibrary(ctx)
+					imported, failed := 0, 0
+					var firstErr error
+					for i, entry := range sr.Entries {
+						if entry.Issue != "" {
+							continue
+						}
+						idx := i + 1
+						total := len(sr.Entries)
+						app.PostUI(func() {
+							progressMsg.Set(fmt.Sprintf("正在导入 %d / %d…", idx, total))
+						})
+						if _, err := app.Client.ImportEndNoteEntry(ctx, sr.ID, entry.ID, ModePapers, false, autoTr); err != nil {
+							failed++
+							if firstErr == nil {
+								firstErr = err
+							}
+							continue
+						}
+						imported++
 					}
+					_ = app.RefreshLibrary(ctx)
+					app.LogDiagnostic("info", "native.import.endnote_finish", "", map[string]any{"imported": imported, "failed": failed})
 					app.PostUI(func() {
 						busy.Set(false)
-						if err != nil {
-							errMsg.Set(err.Error())
+						if imported == 0 && firstErr != nil {
+							errMsg.Set(firstErr.Error())
 							return
 						}
 						app.ActiveDialog.Set("")
-						app.Notify("EndNote 导入完成", false)
+						app.Notify(fmt.Sprintf("EndNote 导入完成：成功 %d 篇，失败 %d 篇", imported, failed), failed > 0 && imported == 0)
 					})
 				}()
 			})
@@ -363,11 +462,6 @@ func renderCategoryDialog(app *AppStore, panel ui.Element) {
 				if from == "" {
 					return
 				}
-				action := "rename"
-				body := map[string]any{"action": action, "from": from, "to": to}
-				if to == "" {
-					body = map[string]any{"action": "delete", "name": from}
-				}
 				if app.Client == nil {
 					folds := slices.DeleteFunc(slices.Clone(app.CustomFolds.Peek()), func(v string) bool { return v == from })
 					if to != "" && !slices.Contains(folds, to) {
@@ -380,7 +474,7 @@ func renderCategoryDialog(app *AppStore, panel ui.Element) {
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
-					if _, err := app.Client.ChangeLibraryFolders(ctx, ModePapers, body); err != nil {
+					if _, err := app.Client.ChangeLibraryFolders(ctx, ModePapers, from, to); err != nil {
 						app.Notify(err.Error(), true)
 						return
 					}
@@ -768,10 +862,6 @@ func renderTagCleanupDialog(app *AppStore, panel ui.Element) {
 					return
 				}
 				lib := app.LibraryMode.Peek()
-				body := map[string]any{"action": "rename", "from": from, "to": to}
-				if to == "" {
-					body = map[string]any{"action": "delete", "name": from}
-				}
 				if app.Client == nil {
 					app.ActiveDialog.Set("")
 					app.Notify("标签已更新", false)
@@ -780,7 +870,7 @@ func renderTagCleanupDialog(app *AppStore, panel ui.Element) {
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 					defer cancel()
-					if _, err := app.Client.ChangeLibraryTags(ctx, lib, body); err != nil {
+					if _, err := app.Client.ChangeLibraryTags(ctx, lib, from, to); err != nil {
 						app.Notify(err.Error(), true)
 						return
 					}
