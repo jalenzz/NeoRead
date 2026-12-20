@@ -1,6 +1,6 @@
 # NeoRead macOS 目标架构：mygo 单进程 + 同源
 
-日期：2026-12-20。分支：`claude/mygo-macos-native-22456f`，基线提交 `92ac6f57`。mygo 钉在 `v1.0.0-beta.14`。本文只写方案，不改代码。
+日期：2026-12-20。分支：`claude/mygo-macos-native-22456f`，基线提交 `92ac6f57`。mygo 钉在 `v1.0.0-beta.14`。方案已在同一分支实现，与原方案不同的地方在正文中改为实际做法，原因见第 9 节。
 
 范围只限 macOS。Windows、Electron（`apps/desktop`）的兼容和双壳维护不在本文考虑之内。
 
@@ -119,12 +119,9 @@ macOS 入口移进 server 模块：`apps/server/cmd/neoread-macos`，`mygo.json`
 ### 3.3 桌面桥：类型化 Bind
 
 - `Desktop` 继续 `mygo.Bind`（现有 51 个导出方法）。在 `mygo.json` 设置 `bindings`，让 `mygo generate` 把客户端写进 `apps/web/src/desktop/mygo.ts`。`apps/web` 依赖 `mygo-runtime`。
-- 删除 `preload.js`。`window.neoreadDesktop` 的类型（`apps/web/src/vite-env.d.ts`）不再作为 macOS 的契约；`apps/web` 的调用点直接用生成的客户端，经一个 `desktop` 模块集中导出。
+- 删除 `preload.js`。`apps/web/src/desktop/mygo-desktop.ts` 用生成的客户端实现 `window.neoreadDesktop` 接口，现有调用点和测试不变；Preload 只剩启动外观一行。
 - Go → 页面的通知（flush、打开文件、书库变化、deep link）已是 `mygo.NewEvent`，页面改用生成的 `events.*` 订阅。
-- 二进制数据：
-  - 导出文件、Markdown PDF：页面只传文档 ID 和参数，由 Go 直接生成并写盘，不经页面中转；
-  - 剪贴板图片：Go 端从同源资源取数据写入剪贴板；
-  - 拖入和选择的文件：用 `onFileDrop` 和 `mygo.Dialog` 拿到路径，Go 直接读文件导入，不再经 multipart 上传。
+- 二进制数据：导出文件、Markdown PDF、剪贴板图片、对话附件仍由页面生成或读取，经类型化客户端以 `[]byte`（mygo 规定为 base64 字符串）传给 Go。拖入和选择的文件仍用同源 multipart 上传；WebKit 不把 Blob 请求体交给自定义 scheme，页面在同源请求发出前把 Blob、File、FormData 编码成 `ArrayBuffer`（`apps/web/src/desktop/request-bodies.ts`）。原因见第 9 节。
 - `mygo.Intercept` 统一给 `Desktop.*` 调用记录诊断事件。
 - 窗口控制用 `mygo-runtime` 的 `currentWindow`，不再自己 Bind 同类方法。
 
@@ -143,17 +140,17 @@ macOS 入口移进 server 模块：`apps/server/cmd/neoread-macos`，`mygo.json`
 
 - 主窗 `TitleBarHidden`，用 `TitleBarHeight` 让红绿灯在侧边栏头部垂直居中，不再用 `TrafficLightPosition` 写死坐标。
 - 页面用 `--mygo-titlebar-height`、`--mygo-titlebar-inset-left`、`--mygo-titlebar-controls-bottom` 留出红绿灯空间；全屏时这些变量为 `0px`，布局随之收回。满足 AGENTS.md：红绿灯在侧边栏头部，阅读和收起布局保留其空间。
-- 拖拽区全部改为 `--app-region: drag` / `no-drag`，删除 `-webkit-app-region` 和 `app-region`。交互控件不放进拖拽区。
+- 拖拽区都加上 `--app-region: drag` / `no-drag`。`-webkit-app-region` 保留给仍在仓库里的 Electron 版；两者互不影响。交互控件不放进拖拽区。
 - `BackgroundColor: "light-dark(…)"` 与页面底色一致，避免首帧闪白。外观切换用 `mygo.Theme.SetSource`。
 - 非活动窗口：`:root[data-mygo-window-inactive]` 下把侧边栏选中项改成灰色，与系统一致。
-- 强调色和文字缩放：使用 `--mygo-accent`、`--mygo-text-scale`。
+- 文字缩放：根字号乘以 `--mygo-text-scale`。强调色不跟随 `--mygo-accent`：界面用 NeoRead 自己的品牌色（`--brand`），换成系统强调色会改变整体视觉。
 
 ### 3.6 网络与代理
 
 页面只访问 `mygo://localhost`，所有对外请求都由 Go 或 Node 发出，WKWebView 只能跟随系统代理的限制不再影响业务：
 
 - Go：「手动代理 / 直连」继续用 `runtimeenv.Proxy`；「跟随系统」改为调用 `netproxy.System`，支持 PAC 和例外列表。
-- Node helper：由 Go 在启动 helper 时传入代理环境变量。系统代理变化后，Go 按新设置重启空闲的 helper。
+- Node helper：由 Go 在启动 helper 时传入代理环境变量。「跟随系统」时每 15 秒重新解析一次；有变化就更新环境变量（之后启动的 helper 用新值），并在常驻 Pi worker 空闲时替换它，进行中的对话不中断。
 
 ### 3.7 外部程序
 
@@ -162,7 +159,7 @@ macOS 入口移进 server 模块：`apps/server/cmd/neoread-macos`，`mygo.json`
 - 主监听：给 `neoread` CLI（`server.json`，`docs/cli.md`）用，保留 Bearer token 与 Host/Origin 检查。不提供阅读页。
 - Connector 监听：给 Word/WPS 插件和 Zotero Connector 用，行为不变。
 
-开发期 `mygo dev` 的 `devUrl` 指向 Vite（`http://127.0.0.1:5173`），Vite 把 `/api`、`/pub` 代理到进程内主监听；主监听只在开发构建里接受来自 Vite origin 的页面请求。开发页 origin 是 Vite 而不是 `mygo://`，相对路径同样成立。
+开发期不用 `devUrl`：`mygo dev` 构建的应用从磁盘读取 `apps/web/dist`，经同一个 `mygo://` 协议入口提供，与打包后一致，页面 origin、鉴权和 CSP 都相同。改前端后重新运行 `pnpm --filter @neoread/web build` 并刷新窗口。
 
 ### 3.8 打包、签名、更新
 
@@ -176,8 +173,8 @@ resources/
 ├── agent/、processor/、models/、cite-plugins/
 ```
 
-- 前端用 `frontendDist` 嵌入可执行文件；`buildCommand` 构建 `apps/web`。
-- `macos.helperEntitlements` 给 `bin/node` 加 `com.apple.security.cs.allow-jit`；实现时用 Developer ID 签名的包实测，确认是否还需要其他 entitlement。
+- 前端嵌入可执行文件：`scripts/stage-macos.mjs` 把 `apps/web/dist` 复制到 `apps/server/cmd/neoread-macos/web/`，由 `//go:embed` 嵌入。自定义 `mygo` 协议替换了 mygo 的默认前端，mygo 不提供取回 `frontendDist` 内容的接口，所以不用 `frontendDist`。
+- 内置 Node 在暂存时带 `com.apple.security.cs.allow-jit` 签名（`node.entitlements.plist`），`mygo build` 重签时保留原有 entitlements。不用 `macos.helperEntitlements`：`mygo dev` 也校验它指向的文件，而开发构建不带 Node。需要用 Developer ID 签名的包实测，确认是否还需要其他 entitlement。
 - `mygo build` 负责签名 helper、Developer ID 签名、公证、DMG；`minimumSystemVersion` 13.0。
 - 不再打包 `neoread-server` 二进制。
 - 更新：`mygo keygen` 生成密钥，`updates.publicKey` 写入配置，应用用 `mygo.Updater` 检查和安装，界面用 updater 插件或现有设置页调用 `mygo.Updater`。发布位置与 NeoRead Pro 私仓发版流程见第 6 节。
@@ -235,3 +232,38 @@ resources/
 - PDF.js 这类库在自定义 scheme 上的支持声明。
 - 从「壳 + 独立 server 进程」迁到进程内的步骤。
 - 已有 pnpm monorepo 中 mygo 项目根放在哪一层。
+
+## 9. 实施记录
+
+实现与原方案不同的地方：
+
+| 项 | 原方案 | 实际 | 原因 |
+|---|---|---|---|
+| 请求体 | 拖入、选择的文件改为 Go 读路径导入 | 仍用同源 multipart；页面把 Blob 请求体先编码为 `ArrayBuffer` | 实测 WKWebView 对 `mygo://` 的 `fetch`/XHR 丢弃 File、Blob、含文件的 FormData 请求体（返回 400），字符串和 `ArrayBuffer` 完整到达。编码层统一修好附件、封面、导入等全部上传，不必逐个改成路径接口 |
+| 二进制桥接 | Go 直接生成导出文件和 PDF | 页面生成，`[]byte` 经 base64 传给 Go | 导出和 Markdown PDF 由页面内的 PDF.js 与 DOM 生成，挪到 Go 等于重写导出 |
+| 桥接形态 | 调用点直接用生成的客户端 | 用生成的客户端实现 `window.neoreadDesktop` | 保留约 150 处调用和对应测试；类型检查覆盖到生成的客户端 |
+| 开发页 | Vite `devUrl` + 代理 | 磁盘上的 `apps/web/dist` 经同一协议入口 | 开发与发布同源、同鉴权，不需要为 Vite origin 开例外 |
+| 前端嵌入 | `frontendDist` | 自有 `//go:embed` 目录 | 见 3.8 |
+| Node entitlements | `macos.helperEntitlements` | 暂存时签名 | 见 3.8 |
+| CSP | `connect-src 'self'` | `connect-src 'self' blob: data:`，`script-src` 加 `'wasm-unsafe-eval'` | 复制图片、栅格化 SVG 会 fetch blob/data URL；PDF.js 和 shiki 加载 WASM。仍不允许任何网络来源（端到端测试验证外部请求被拦截） |
+| 强调色 | 使用 `--mygo-accent` | 不使用 | 见 3.5 |
+| `/pub` capability | 不再需要 | 应用页面使用固定 capability `app`，loopback 仍要求 token | 页面里的 `<img>`、PDF.js 直接请求 `/pub/...`，无法附加身份；协议入口已按窗口鉴权，固定值只在协议入口有效 |
+
+已验证（`node scripts/test-macos-shell.mjs`，经 `mygo-automation` 驱动真实窗口）：
+
+- 页面不持有 token；
+- 同源 XHR 附件上传、下载、删除；
+- `original.pdf` 的 Range 请求返回 206；
+- 批注 SSE 在流结束前收到首个事件；
+- CSP 拦截对外 `fetch`；
+- `/pub/app/...` 封面图片加载；
+- EPUB 导入、批注增删并读取 `X-NeoRead-Request-ID`；
+- EPUB 章节渲染；
+- Markdown PDF 导出。
+
+实测标题栏变量：`--mygo-titlebar-height` 42px，`--mygo-titlebar-inset-left` 69px。
+
+未验证：
+
+- Developer ID 签名、公证后的包在另一台 Mac 上运行，包括 Node 的 JIT；
+- 更新发布：`updates` 未配置，「检查更新」提示当前构建未配置更新通道。见第 6 节。
