@@ -1,0 +1,206 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const macos = join(root, "apps/macos");
+const socket = join(tmpdir(), `neoread-macos-test-${process.pid}.sock`);
+const required = [
+  join(root, "apps/desktop/bin/neoread-server"),
+  join(root, "apps/web/dist/index.html"),
+  join(root, "apps/agent/dist/main.mjs"),
+  join(root, "apps/processor/dist/main.mjs"),
+  join(root, "apps/web/dist/samples/the-art-of-reading.epub"),
+];
+for (const path of required) {
+  if (!existsSync(path)) throw new Error(`缺少 ${path}，请先构建开发产物`);
+}
+
+function run(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], ...options });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      if (code === 0) resolve(stdout.trim());
+      else reject(new Error(`${command} ${args.join(" ")} failed: ${stderr || stdout}`));
+    });
+  });
+}
+
+async function automation(args) {
+  return run("mygo-automation", args, {
+    env: { ...process.env, MYGO_AUTOMATION: socket },
+  });
+}
+
+async function evaluate(script) {
+  const raw = await automation(["eval", script]);
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function waitFor(label, check, timeoutMs = 20000) {
+  const start = Date.now();
+  let last;
+  while (Date.now() - start < timeoutMs) {
+    try {
+      last = await check();
+      if (last && !last.waiting) return last;
+    } catch (error) {
+      last = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`${label} 超时: ${typeof last === "string" ? last : JSON.stringify(last)}`);
+}
+
+const child = spawn("go", ["tool", "mygo", "dev"], {
+  cwd: macos,
+  env: {
+    ...process.env,
+    NEOREAD_ROOT: root,
+    MYGO_AUTOMATION: socket,
+    PATH: `${process.env.HOME}/go/bin:${process.env.PATH}`,
+  },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let output = "";
+child.stdout.on("data", (chunk) => {
+  output += chunk;
+});
+child.stderr.on("data", (chunk) => {
+  output += chunk;
+});
+
+try {
+  await waitFor("automation socket", () => existsSync(socket), 60000);
+  await automation(["open", "--socket", socket]);
+  await waitFor("reader window", async () => {
+    const page = await evaluate(
+      `JSON.stringify({href: location.href, desktop: !!window.neoreadDesktop, text: document.body.innerText.slice(0, 80)})`,
+    );
+    return page.desktop && page.href.startsWith("http://127.0.0.1:") ? page : null;
+  }, 60000);
+
+  await evaluate(`
+    (() => {
+      const clickText = (text) => {
+        const node = [...document.querySelectorAll("button, label")].find((n) => (n.textContent || "").includes(text));
+        if (node) node.click();
+      };
+      clickText("中文");
+      clickText("继续");
+      clickText("跳过引导");
+      clickText("我是老用户");
+      const close = [...document.querySelectorAll("button")].find((n) => (n.getAttribute("aria-label") || "") === "Close");
+      if (close) close.click();
+      return true;
+    })()
+  `);
+
+  const library = await evaluate(`window.neoreadDesktop.libraryLocation()`);
+  if (!library) throw new Error("书库位置为空");
+
+  const pdf = await waitFor("PDF canvas", async () => {
+    return evaluate(`
+      (async () => {
+        const canvasNow = document.querySelector("canvas");
+        const layerNow = document.querySelector(".textLayer");
+        if (canvasNow && layerNow && layerNow.textContent.trim()) {
+          return JSON.stringify({width: canvasNow.width, height: canvasNow.height, text: layerNow.textContent.trim().slice(0, 80)});
+        }
+        const pdfTab = [...document.querySelectorAll("button, [role=tab]")].find((n) => (n.textContent || "").includes("Attention Is All You Need"));
+        if (pdfTab) pdfTab.click();
+        const title = document.querySelector(".paper-row-title-text");
+        if (title) title.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const start = [...document.querySelectorAll("button")].find((n) => (n.textContent || "").trim() === "开始阅读" || (n.textContent || "").includes("继续阅读"));
+        if (start) start.click();
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        const canvas = document.querySelector("canvas");
+        const layer = document.querySelector(".textLayer");
+        if (canvas && layer && layer.textContent.trim()) {
+          return JSON.stringify({width: canvas.width, height: canvas.height, text: layer.textContent.trim().slice(0, 80)});
+        }
+        return JSON.stringify({waiting: true, text: document.body.innerText.slice(0, 160)});
+      })()
+    `);
+  }, 30000);
+  if (!(pdf.width > 0 && pdf.height > 0 && pdf.text)) {
+    throw new Error("PDF 未渲染出页面和文本层: " + JSON.stringify(pdf));
+  }
+
+  await evaluate(`
+    (async () => {
+      const token = sessionStorage.getItem("neoread-session");
+      const sample = await fetch("/samples/the-art-of-reading.epub");
+      const blob = await sample.blob();
+      const body = new FormData();
+      body.append("file", blob, "the-art-of-reading.epub");
+      body.append("library", "books");
+      const imported = await fetch("/api/documents", {method: "POST", headers: {Authorization: "Bearer " + token}, body});
+      if (!imported.ok) throw new Error("EPUB 导入失败 " + imported.status);
+      return true;
+    })()
+  `);
+
+  const epub = await waitFor("EPUB blocks", async () => {
+    return evaluate(`
+      (async () => {
+        const visibleBlocks = document.querySelectorAll("[data-epub-block]").length;
+        if (visibleBlocks > 0 && document.body.innerText.includes("从问题开始")) {
+          return JSON.stringify({blocks: visibleBlocks, text: document.body.innerText.slice(0, 80)});
+        }
+        const epubTab = [...document.querySelectorAll("button, [role=tab]")].find((n) => (n.textContent || "").includes("阅读的结构"));
+        if (epubTab) epubTab.click();
+        const back = [...document.querySelectorAll("button")].find((n) => ["返回文库", "返回书库"].includes(n.getAttribute("aria-label") || ""));
+        if (back) back.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const books = [...document.querySelectorAll("button")].find((n) => (n.getAttribute("aria-label") || "").includes("切换到书库"));
+        if (books) books.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const open = [...document.querySelectorAll("button")].find((n) => (n.textContent || "").includes("阅读的结构"));
+        if (open) open.click();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const start = [...document.querySelectorAll("button")].find((n) => (n.textContent || "").trim() === "开始阅读" || (n.textContent || "").includes("继续阅读"));
+        if (start) start.click();
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        const blocks = document.querySelectorAll("[data-epub-block]").length;
+        return JSON.stringify(blocks > 0 ? {blocks, text: document.body.innerText.slice(0, 80)} : {waiting: true, text: document.body.innerText.slice(0, 160)});
+      })()
+    `);
+  }, 30000);
+  if (epub.blocks < 1) throw new Error("EPUB 未渲染章节: " + JSON.stringify(epub));
+
+  const printed = await evaluate(`
+    (async () => {
+      const pdf = await window.neoreadDesktop.markdownPDF("shell-test", "<html><body><h1>NeoRead</h1></body></html>");
+      return JSON.stringify({bytes: pdf.length, head: String.fromCharCode(...pdf.slice(0, 4))});
+    })()
+  `);
+  if (printed.head !== "%PDF" || printed.bytes < 100) {
+    throw new Error("Markdown PDF 导出失败");
+  }
+
+  console.log(JSON.stringify({ library, pdf, epub, printed }, null, 2));
+} catch (error) {
+  console.error(output.slice(-4000));
+  throw error;
+} finally {
+  child.kill("SIGTERM");
+  await rm(socket, { force: true });
+}

@@ -99,7 +99,11 @@ func (s *citationService) consume(ctx context.Context) error {
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("citation stream unavailable")
 	}
-	reader := bufio.NewReader(res.Body)
+	return readCiteEvents(res.Body, s.onEvent)
+}
+
+func readCiteEvents(body io.Reader, onEvent func(citeEvent)) error {
+	reader := bufio.NewReader(body)
 	var data bytes.Buffer
 	for {
 		line, err := reader.ReadString('\n')
@@ -114,7 +118,7 @@ func (s *citationService) consume(ctx context.Context) error {
 			if data.Len() > 0 {
 				var event citeEvent
 				if json.Unmarshal(data.Bytes(), &event) == nil {
-					s.onEvent(event)
+					onEvent(event)
 				}
 				data.Reset()
 			}

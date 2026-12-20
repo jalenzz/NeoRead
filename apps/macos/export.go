@@ -44,15 +44,22 @@ func saveExportFile(window *mygo.Window, name string, data []byte) (bool, error)
 	if err != nil || path == "" {
 		return false, err
 	}
+	if err := commitExportFile(path, data); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func commitExportFile(path string, data []byte) error {
 	temporary := filepath.Join(filepath.Dir(path), fmt.Sprintf(".neoread-export-%d.tmp", time.Now().UnixNano()))
 	if err := os.WriteFile(temporary, data, 0o600); err != nil {
-		return false, fmt.Errorf("文件保存失败，请重试")
+		return fmt.Errorf("文件保存失败，请重试")
 	}
 	if err := os.Rename(temporary, path); err != nil {
 		_ = os.Remove(temporary)
-		return false, fmt.Errorf("文件保存失败，请重试")
+		return fmt.Errorf("文件保存失败，请重试")
 	}
-	return true, nil
+	return nil
 }
 
 func (p *markdownPrint) cancel(id string) {

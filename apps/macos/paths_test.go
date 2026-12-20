@@ -7,6 +7,7 @@ import (
 )
 
 func TestFindRepoRootWalksParents(t *testing.T) {
+	t.Setenv("NEOREAD_ROOT", "")
 	root := t.TempDir()
 	server := filepath.Join(root, "apps", "server", "cmd", "neoread-server")
 	if err := os.MkdirAll(server, 0o755); err != nil {
