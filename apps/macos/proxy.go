@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -10,7 +13,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+)
+
+const (
+	proxyCheckTimeout  = 15 * time.Second
+	systemProxyTimeout = 5 * time.Second
 )
 
 type proxySettings struct {
@@ -35,11 +44,14 @@ type proxyCheckResult struct {
 }
 
 type proxyService struct {
-	directory string
-	saved     proxySettings
-	active    proxySettings
-	env       map[string]string
-	warning   string
+	mu          sync.Mutex
+	directory   string
+	saved       proxySettings
+	active      proxySettings
+	env         map[string]string
+	warning     string
+	checking    bool
+	probeCancel context.CancelFunc
 }
 
 var proxyHostLabel = regexp.MustCompile(`(?i)^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$`)
@@ -103,6 +115,12 @@ func openProxyService(directory string) (*proxyService, error) {
 }
 
 func (s *proxyService) state() proxySettingsState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stateLocked()
+}
+
+func (s *proxyService) stateLocked() proxySettingsState {
 	return proxySettingsState{
 		Settings:        s.saved,
 		RestartRequired: s.saved != s.active,
@@ -115,6 +133,8 @@ func (s *proxyService) save(value proxySettings) (proxySettingsState, error) {
 	if err != nil {
 		return proxySettingsState{}, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.directory, 0o700); err != nil {
 		return proxySettingsState{}, err
 	}
@@ -122,7 +142,9 @@ func (s *proxyService) save(value proxySettings) (proxySettingsState, error) {
 	if err != nil {
 		return proxySettingsState{}, err
 	}
-	temporary := filepath.Join(s.directory, "proxy-settings.tmp")
+	suffix := make([]byte, 8)
+	_, _ = rand.Read(suffix)
+	temporary := filepath.Join(s.directory, "proxy-settings."+hex.EncodeToString(suffix)+".tmp")
 	if err := os.WriteFile(temporary, append(payload, '\n'), 0o600); err != nil {
 		return proxySettingsState{}, err
 	}
@@ -131,17 +153,58 @@ func (s *proxyService) save(value proxySettings) (proxySettingsState, error) {
 		return proxySettingsState{}, err
 	}
 	s.saved = settings
-	return s.state(), nil
+	return s.stateLocked(), nil
 }
 
-func (s *proxyService) check(value proxySettings, binary string) proxyCheckResult {
-	started := time.Now()
+func (s *proxyService) stop() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cancel := s.probeCancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *proxyService) check(value proxySettings, binary string) (proxyCheckResult, error) {
 	settings, err := validateProxySettings(value)
 	if err != nil {
-		return proxyCheckResult{Route: "unknown", ElapsedMs: time.Since(started).Milliseconds(), Message: err.Error()}
+		return proxyCheckResult{}, err
 	}
-	env, warning := resolveProxyEnvironment(settings)
-	cmd := exec.Command(binary, "--probe-network")
+	s.mu.Lock()
+	if s.checking {
+		s.mu.Unlock()
+		return proxyCheckResult{}, fmt.Errorf("正在检测连接，请稍候。")
+	}
+	s.checking = true
+	active := s.active
+	activeEnv := s.env
+	activeWarning := s.warning
+	directory := s.directory
+	ctx, cancel := context.WithTimeout(context.Background(), proxyCheckTimeout)
+	s.probeCancel = cancel
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		s.checking = false
+		s.probeCancel = nil
+		s.mu.Unlock()
+	}()
+
+	started := time.Now()
+	var env map[string]string
+	var warning string
+	if settings.Mode == "system" && active.Mode == "system" {
+		env = activeEnv
+		warning = activeWarning
+	} else {
+		env, warning = resolveProxyEnvironmentWithContext(ctx, settings)
+	}
+	cmd := exec.CommandContext(ctx, binary, "--probe-network")
+	cmd.Dir = directory
 	cmd.Env = applyProxyEnv(os.Environ(), env)
 	out, err := cmd.Output()
 	elapsed := time.Since(started).Milliseconds()
@@ -151,7 +214,7 @@ func (s *proxyService) check(value proxySettings, binary string) proxyCheckResul
 			ElapsedMs: elapsed,
 			Message:   "无法完成连接检测，请重试或重新打开 NeoRead。",
 			Warning:   warning,
-		}
+		}, nil
 	}
 	var result proxyCheckResult
 	if json.Unmarshal(out, &result) != nil || (result.Route != "direct" && result.Route != "proxy" && result.Route != "unknown") {
@@ -160,13 +223,19 @@ func (s *proxyService) check(value proxySettings, binary string) proxyCheckResul
 			ElapsedMs: elapsed,
 			Message:   "无法完成连接检测，请重试或重新打开 NeoRead。",
 			Warning:   warning,
-		}
+		}, nil
 	}
 	result.Warning = warning
-	return result
+	return result, nil
 }
 
 func resolveProxyEnvironment(settings proxySettings) (map[string]string, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), systemProxyTimeout)
+	defer cancel()
+	return resolveProxyEnvironmentWithContext(ctx, settings)
+}
+
+func resolveProxyEnvironmentWithContext(ctx context.Context, settings proxySettings) (map[string]string, string) {
 	if settings.Mode == "direct" {
 		return proxyEnvironment(nil), ""
 	}
@@ -180,7 +249,7 @@ func resolveProxyEnvironment(settings proxySettings) (map[string]string, string)
 			"HTTPSPort":   settings.Port,
 		}), ""
 	}
-	config, err := readSystemProxy()
+	config, err := readSystemProxy(ctx)
 	if err != nil {
 		return inheritedProxyEnv(), "无法读取系统代理设置，请改用手动代理。"
 	}
@@ -191,8 +260,8 @@ func resolveProxyEnvironment(settings proxySettings) (map[string]string, string)
 	return env, ""
 }
 
-func readSystemProxy() (map[string]any, error) {
-	cmd := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", `ObjC.import("SystemConfiguration");
+func readSystemProxy(ctx context.Context) (map[string]any, error) {
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", `ObjC.import("SystemConfiguration");
 JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.SCDynamicStoreCopyProxies(null))));`)
 	out, err := cmd.Output()
 	if err != nil {

@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
@@ -16,33 +19,35 @@ import (
 var documentID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type Desktop struct {
-	mu             sync.Mutex
-	server         *localServer
-	window         *mygo.Window
-	citation       *citationService
-	printer        *markdownPrint
-	library        string
-	libraryWarning string
-	userData       string
-	binary         string
-	installation   string
-	cli            string
-	packaged       bool
-	proxy          *proxyService
-	diagnostics    *diagnosticLogs
-	logs           string
-	plugins        string
-	chatFiles      *chatFileStore
-	endnoteCancel  context.CancelFunc
-	endnoteID      string
-	tabActive      bool
-	largePapers    map[string]string
-	pending        []openedFiles
-	pendingLinks   []neoReadLinkTarget
-	claimed        bool
-	linksClaimed   bool
-	flushWait      chan flushResult
-	choosing       bool
+	mu                     sync.Mutex
+	server                 *localServer
+	window                 *mygo.Window
+	citation               *citationService
+	printer                *markdownPrint
+	library                string
+	libraryWarning         string
+	userData               string
+	binary                 string
+	installation           string
+	cli                    string
+	packaged               bool
+	proxy                  *proxyService
+	diagnostics            *diagnosticLogs
+	logs                   string
+	plugins                string
+	chatFiles              *chatFileStore
+	endnoteCancel          context.CancelFunc
+	endnoteID              string
+	tabActive              bool
+	largePapers            map[string]string
+	pending                []openedFiles
+	pendingLinks           []neoReadLinkTarget
+	claimed                bool
+	linksClaimed           bool
+	flushWait              chan flushResult
+	choosing               bool
+	wordAccessDeniedFolder string
+	onNeedWindow           func()
 }
 
 type flushResult struct {
@@ -61,6 +66,10 @@ func (d *Desktop) attach(server *localServer, window *mygo.Window, library, user
 	d.window = window
 	d.library = library
 	d.userData = userData
+	if window == nil {
+		d.claimed = false
+		d.linksClaimed = false
+	}
 }
 
 func (d *Desktop) configure(paths runtimePaths, citation *citationService) {
@@ -83,6 +92,20 @@ func (d *Desktop) current() (*localServer, *mygo.Window, string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.server, d.window, d.library
+}
+
+func (d *Desktop) mergeLargePapers(added map[string]string) {
+	if len(added) == 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.largePapers == nil {
+		d.largePapers = map[string]string{}
+	}
+	for id, path := range added {
+		d.largePapers[id] = path
+	}
 }
 
 func (d *Desktop) WriteClipboardText(text string) error {
@@ -124,6 +147,9 @@ func (d *Desktop) ImportFiles(ctx context.Context, library, folder string) ([]la
 		return nil, fmt.Errorf("Invalid folder")
 	}
 	server, window, _ := d.current()
+	if server == nil {
+		return nil, fmt.Errorf("本地服务未就绪")
+	}
 	filters := []mygo.FileFilter{{Name: "EPUB / PDF", Extensions: []string{"epub", "pdf"}}}
 	if library == "papers" {
 		filters = []mygo.FileFilter{{Name: "PDF", Extensions: []string{"pdf"}}}
@@ -136,10 +162,8 @@ func (d *Desktop) ImportFiles(ctx context.Context, library, folder string) ([]la
 	if err != nil || len(paths) == 0 {
 		return []largePaper{}, err
 	}
-	d.mu.Lock()
-	large := d.largePapers
-	d.mu.Unlock()
-	result, err := server.importPaths(paths, library, false, folder, large)
+	result, addedLarge, err := server.importPaths(paths, library, false, folder)
+	d.mergeLargePapers(addedLarge)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +179,9 @@ func (d *Desktop) ImportLargePapers(ids []string, library, folder string) ([]str
 		return nil, fmt.Errorf("Invalid import")
 	}
 	server, _, _ := d.current()
+	if server == nil {
+		return nil, fmt.Errorf("本地服务未就绪")
+	}
 	d.mu.Lock()
 	paths := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -163,9 +190,9 @@ func (d *Desktop) ImportLargePapers(ids []string, library, folder string) ([]str
 			paths = append(paths, path)
 		}
 	}
-	large := d.largePapers
 	d.mu.Unlock()
-	result, err := server.importPaths(paths, library, true, folder, large)
+	result, addedLarge, err := server.importPaths(paths, library, true, folder)
+	d.mergeLargePapers(addedLarge)
 	if err != nil {
 		return nil, err
 	}
@@ -251,9 +278,13 @@ func (d *Desktop) queueOpened(opened openedFiles) {
 	d.mu.Lock()
 	window := d.window
 	claimed := d.claimed
+	needWindow := d.onNeedWindow
 	if !claimed || window == nil {
 		d.pending = append(d.pending, opened)
 		d.mu.Unlock()
+		if window == nil && needWindow != nil {
+			go needWindow()
+		}
 		return
 	}
 	d.mu.Unlock()
@@ -295,6 +326,9 @@ func (d *Desktop) LibraryWarning() string {
 }
 
 func (d *Desktop) ImportLibrary() (bool, error) {
+	if !state.canStartLibraryAction() {
+		return false, nil
+	}
 	d.mu.Lock()
 	if d.choosing {
 		d.mu.Unlock()
@@ -306,6 +340,7 @@ func (d *Desktop) ImportLibrary() (bool, error) {
 	binary := d.binary
 	installation := d.installation
 	current := d.library
+	recovery := d.libraryWarning != ""
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
@@ -327,7 +362,7 @@ func (d *Desktop) ImportLibrary() (bool, error) {
 	if err := assertSafeLibraryPath(destination, installation); err != nil {
 		return false, err
 	}
-	if current != "" {
+	if current != "" && !recovery {
 		if resolved, err := filepath.EvalSymlinks(current); err == nil && resolved == destination {
 			return false, nil
 		}
@@ -345,23 +380,52 @@ func (d *Desktop) ImportLibrary() (bool, error) {
 	if err != nil || answer.Button != 0 {
 		return false, err
 	}
-	if err := saveLibraryDirectory(userData, destination); err != nil {
-		return false, err
+	if recovery {
+		if err := saveLibraryDirectory(userData, destination); err != nil {
+			return false, err
+		}
+		state.requestRestart(nil)
+		return true, nil
 	}
-	mygo.App.Relaunch()
-	return true, nil
+	done := make(chan bool, 1)
+	move := &pendingLibraryMove{
+		destination: destination,
+		existing:    true,
+		userData:    userData,
+		binary:      binary,
+		resolve: func(ok bool) {
+			select {
+			case done <- ok:
+			default:
+			}
+		},
+	}
+	if !state.requestRestart(move) {
+		return false, nil
+	}
+	return <-done, nil
 }
 
 func (d *Desktop) ResetLibrary() (bool, error) {
+	if !state.canStartLibraryAction() {
+		return false, nil
+	}
 	d.mu.Lock()
-	warning := d.libraryWarning
+	if d.libraryWarning == "" || d.choosing {
+		d.mu.Unlock()
+		return false, nil
+	}
+	d.choosing = true
 	userData := d.userData
 	window := d.window
 	installation := d.installation
+	diagnostics := d.diagnostics
 	d.mu.Unlock()
-	if warning == "" {
-		return false, nil
-	}
+	defer func() {
+		d.mu.Lock()
+		d.choosing = false
+		d.mu.Unlock()
+	}()
 	destination := filepath.Join(userData, "library")
 	if err := assertSafeLibraryPath(destination, installation); err != nil {
 		return false, err
@@ -388,11 +452,19 @@ func (d *Desktop) ResetLibrary() (bool, error) {
 	if err := resetLibraryDirectory(userData); err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	mygo.App.Relaunch()
+	detailTag := "new"
+	if existing {
+		detailTag = "existing"
+	}
+	diagnostics.record("library.reset_to_default", detailTag)
+	state.requestRestart(nil)
 	return true, nil
 }
 
 func (d *Desktop) MoveLibrary() (bool, error) {
+	if !state.canStartLibraryAction() {
+		return false, nil
+	}
 	d.mu.Lock()
 	if d.libraryWarning != "" || d.choosing {
 		d.mu.Unlock()
@@ -404,7 +476,6 @@ func (d *Desktop) MoveLibrary() (bool, error) {
 	binary := d.binary
 	installation := d.installation
 	source := d.library
-	server := d.server
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
@@ -444,19 +515,23 @@ func (d *Desktop) MoveLibrary() (bool, error) {
 	if err != nil || answer.Button != 0 {
 		return false, err
 	}
-	if server != nil {
-		if err := server.stop(); err != nil {
-			_ = server.stop()
-		}
+	done := make(chan bool, 1)
+	move := &pendingLibraryMove{
+		source:      source,
+		destination: destination,
+		userData:    userData,
+		binary:      binary,
+		resolve: func(ok bool) {
+			select {
+			case done <- ok:
+			default:
+			}
+		},
 	}
-	if err := migrateLibrary(source, destination, binary); err != nil {
-		return false, err
+	if !state.requestRestart(move) {
+		return false, nil
 	}
-	if err := saveLibraryDirectory(userData, destination); err != nil {
-		return false, err
-	}
-	mygo.App.Relaunch()
-	return true, nil
+	return <-done, nil
 }
 
 func (d *Desktop) FocusWindow() {
@@ -536,11 +611,11 @@ func (d *Desktop) CheckProxy(settings proxySettings) (proxyCheckResult, error) {
 	if proxy == nil {
 		return proxyCheckResult{}, fmt.Errorf("代理设置不可用")
 	}
-	return proxy.check(settings, binary), nil
+	return proxy.check(settings, binary)
 }
 
 func (d *Desktop) Restart() {
-	mygo.App.Relaunch()
+	state.requestRestart(nil)
 }
 
 func (d *Desktop) CommandLine() (commandLineStatus, error) {
@@ -734,16 +809,105 @@ func (d *Desktop) ChooseZoteroDirectory() (string, error) {
 	return paths[0], nil
 }
 
-func (d *Desktop) CitePlugins() []citePluginStatus {
+func (d *Desktop) requestWordFolderAccess(folder string) (string, error) {
+	_, window, _ := d.current()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:          window,
+		Title:           "允许 NeoRead 访问 Word 插件目录",
+		Message:         "请直接点击“允许访问”以授权当前目录：" + folder,
+		ButtonLabel:     "允许访问",
+		DefaultPath:     folder,
+		Directory:       true,
+		ShowHiddenFiles: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+func (d *Desktop) citeOptions() citePluginOptions {
 	d.mu.Lock()
 	plugins := d.plugins
 	d.mu.Unlock()
 	home, _ := os.UserHomeDir()
-	return readCitePluginStatus(home, plugins)
+	return citePluginOptions{
+		home:                home,
+		plugins:             plugins,
+		requestFolderAccess: d.requestWordFolderAccess,
+	}
+}
+
+func (d *Desktop) CitePlugins() ([]citePluginStatus, error) {
+	started := time.Now()
+	d.mu.Lock()
+	plugins := d.plugins
+	logs := d.diagnostics
+	d.wordAccessDeniedFolder = ""
+	d.mu.Unlock()
+	logs.record("cite_plugin.status_start", "")
+	home, _ := os.UserHomeDir()
+	status, err := readCitePluginStatus(home, plugins)
+	durationMs := time.Since(started).Milliseconds()
+	if err != nil {
+		code := "status"
+		if errors.Is(err, syscall.EPERM) {
+			code = "EPERM"
+		} else if errors.Is(err, syscall.EACCES) {
+			code = "EACCES"
+		} else if errors.Is(err, os.ErrNotExist) {
+			code = "ENOENT"
+		}
+		logs.recordEntry("desktop", "error", "cite_plugin.status_failed", "", map[string]any{
+			"durationMs": durationMs,
+			"errorCode":  code,
+		})
+		if folder := wordAccessFolder(err, home); folder != "" {
+			d.mu.Lock()
+			d.wordAccessDeniedFolder = folder
+			d.mu.Unlock()
+			return nil, fmt.Errorf("WORD_ACCESS_REQUIRED:访问被拒绝，请授权访问 Word 插件目录。")
+		}
+		if citePermissionDenied(err) {
+			return nil, fmt.Errorf("访问被拒绝，请检查 Word 或 WPS 配置目录的访问权限。")
+		}
+		return nil, fmt.Errorf("无法读取插件状态，请重试；如果持续失败，请导出诊断包。")
+	}
+	logs.recordEntry("desktop", "info", "cite_plugin.status_finish", "", map[string]any{
+		"durationMs": durationMs,
+	})
+	return status, nil
 }
 
 func (d *Desktop) AuthorizeWordPluginAccess() error {
-	return fmt.Errorf("请先重新检测 Word 插件状态。")
+	started := time.Now()
+	d.mu.Lock()
+	folder := d.wordAccessDeniedFolder
+	logs := d.diagnostics
+	d.mu.Unlock()
+	if folder == "" {
+		return fmt.Errorf("请先重新检测 Word 插件状态。")
+	}
+	logs.record("cite_plugin.authorize_start", "")
+	err := authorizeWordPluginAccess(folder, d.requestWordFolderAccess)
+	durationMs := time.Since(started).Milliseconds()
+	if err != nil {
+		cancelled := err.Error() == "已取消 Word 插件文件夹授权"
+		event := "cite_plugin.authorize_failed"
+		level := "error"
+		extra := map[string]any{"durationMs": durationMs, "errorCode": "authorization"}
+		if cancelled {
+			event = "cite_plugin.authorize_cancelled"
+			level = "info"
+			extra = map[string]any{"durationMs": durationMs}
+		}
+		logs.recordEntry("desktop", level, event, "", extra)
+		return err
+	}
+	logs.recordEntry("desktop", "info", "cite_plugin.authorize_finish", "", map[string]any{
+		"durationMs": durationMs,
+	})
+	return nil
 }
 
 func (d *Desktop) InstallCitePlugin(kind string) ([]citePluginStatus, error) {
@@ -753,28 +917,48 @@ func (d *Desktop) InstallCitePlugin(kind string) ([]citePluginStatus, error) {
 	if kind == "wps" {
 		return nil, fmt.Errorf("当前系统暂不支持 WPS 插件")
 	}
+	started := time.Now()
 	d.mu.Lock()
-	plugins := d.plugins
+	logs := d.diagnostics
 	d.mu.Unlock()
-	home, _ := os.UserHomeDir()
-	if err := installWordCitePlugin(home, plugins); err != nil {
+	logs.recordEntry("desktop", "info", "cite_plugin.install_start", "", map[string]any{"kind": kind})
+	opts := d.citeOptions()
+	if err := installWordCitePlugin(opts); err != nil {
+		code := "install"
+		if errors.Is(err, syscall.EPERM) {
+			code = "EPERM"
+		} else if errors.Is(err, syscall.EACCES) {
+			code = "EACCES"
+		} else if errors.Is(err, syscall.EBUSY) {
+			code = "EBUSY"
+		} else if errors.Is(err, os.ErrNotExist) {
+			code = "ENOENT"
+		}
+		logs.recordEntry("desktop", "error", "cite_plugin.install_failed", "", map[string]any{
+			"kind":       kind,
+			"durationMs": time.Since(started).Milliseconds(),
+			"errorCode":  code,
+		})
 		return nil, err
 	}
-	return readCitePluginStatus(home, plugins), nil
+	logs.recordEntry("desktop", "info", "cite_plugin.install_finish", "", map[string]any{
+		"kind":       kind,
+		"durationMs": time.Since(started).Milliseconds(),
+	})
+	return d.CitePlugins()
 }
 
 func (d *Desktop) UninstallCitePlugin(kind string) ([]citePluginStatus, error) {
 	if kind != "word" && kind != "wps" {
 		return nil, fmt.Errorf("Invalid plugin")
 	}
-	d.mu.Lock()
-	plugins := d.plugins
-	d.mu.Unlock()
-	home, _ := os.UserHomeDir()
+	opts := d.citeOptions()
 	if kind == "word" {
-		_ = uninstallWordCitePlugin(home)
+		if err := uninstallWordCitePlugin(opts); err != nil {
+			return nil, err
+		}
 	}
-	return readCitePluginStatus(home, plugins), nil
+	return d.CitePlugins()
 }
 
 func (d *Desktop) RememberChatFile(ids []string, path string) error {
@@ -836,11 +1020,9 @@ func (d *Desktop) importOpened(paths []string) {
 		return
 	}
 	opened := openedFiles{Documents: []string{}, Large: []largePaper{}}
-	d.mu.Lock()
-	large := d.largePapers
-	d.mu.Unlock()
 	for _, path := range paths {
-		result, err := server.importPaths([]string{path}, libraryForOpen(path), false, "", large)
+		result, addedLarge, err := server.importPaths([]string{path}, libraryForOpen(path), false, "")
+		d.mergeLargePapers(addedLarge)
 		if err != nil {
 			_, _ = mygo.Dialog.Message(mygo.MessageOptions{
 				Type:    mygo.MessageError,

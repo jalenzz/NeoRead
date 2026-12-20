@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 type diagnosticLogs struct {
+	mu        sync.Mutex
 	directory string
 	session   string
 }
@@ -24,19 +26,51 @@ func newDiagnosticLogs(directory string) *diagnosticLogs {
 }
 
 func (d *diagnosticLogs) record(event string, detail string) {
-	if d == nil {
+	d.recordEntry("desktop", "info", event, detail, nil)
+}
+
+func (d *diagnosticLogs) recordServerStderr(line string) {
+	if len(line) > 16000 {
+		line = line[:16000]
+	}
+	d.recordEntry("server-stderr", "error", "server.stderr", line, nil)
+}
+
+func (d *diagnosticLogs) recordEntry(stream, level, event, detail string, extra map[string]any) {
+	if d == nil || event == "" {
 		return
 	}
-	_ = os.MkdirAll(d.directory, 0o700)
-	payload, _ := json.Marshal(map[string]any{
+	if stream == "" {
+		stream = "desktop"
+	}
+	if level == "" {
+		level = "info"
+	}
+	entry := map[string]any{
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		"source":    "desktop",
+		"source":    stream,
 		"sessionId": d.session,
-		"level":     "info",
+		"level":     level,
 		"event":     event,
-		"detail":    redactDiagnostic(detail),
-	})
-	path := filepath.Join(d.directory, "desktop-"+d.session+".jsonl")
+	}
+	if detail != "" {
+		entry["detail"] = redactDiagnostic(detail)
+	}
+	for k, v := range extra {
+		if str, ok := v.(string); ok {
+			entry[k] = redactDiagnostic(str)
+		} else {
+			entry[k] = v
+		}
+	}
+	payload, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_ = os.MkdirAll(d.directory, 0o700)
+	path := filepath.Join(d.directory, stream+"-"+d.session+".jsonl")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
