@@ -469,15 +469,7 @@ func (s *appState) start() error {
 	if err != nil {
 		return err
 	}
-	network := map[string]*string{}
-	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
-		if value := proxy.env[key]; value != "" {
-			network[key] = &value
-		} else {
-			network[key] = nil
-		}
-	}
-	if err := runtimeenv.Default.Apply("network", network); err != nil {
+	if err := runtimeenv.Default.Apply("network", networkValues(proxy.env)); err != nil {
 		diagnostics.record("startup.network_delivery_failed", err.Error())
 	}
 	pages.attach(server)
@@ -498,6 +490,7 @@ func (s *appState) start() error {
 	s.mu.Unlock()
 	s.desktop.configure(paths, citation)
 	go s.watchServer(server)
+	go followSystemProxy(proxy.active, server, systemProxyInterval)
 	if err := s.openMainWindow(); err != nil {
 		pages.attach(nil)
 		_ = server.stop()

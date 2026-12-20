@@ -103,3 +103,29 @@ func TestWindowsProxyAliasesAreAppliedOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshReplacesNetworkVariables(t *testing.T) {
+	r := setup(t)
+	if _, err := r.Refresh(map[string]*string{"HTTPS_PROXY": str("http://a")}); err == nil {
+		t.Fatal("refresh before the startup stage must fail")
+	}
+	if err := r.Apply("network", map[string]*string{"HTTPS_PROXY": str("http://a")}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := r.Refresh(map[string]*string{"HTTPS_PROXY": str("http://a")}); err != nil || changed {
+		t.Fatalf("unchanged refresh: %v %v", changed, err)
+	}
+	changed, err := r.Refresh(map[string]*string{"HTTPS_PROXY": str("http://b"), "NO_PROXY": str("localhost")})
+	if err != nil || !changed || os.Getenv("HTTPS_PROXY") != "http://b" || os.Getenv("NO_PROXY") != "localhost" {
+		t.Fatalf("refresh: %v %v %q", changed, err, os.Getenv("HTTPS_PROXY"))
+	}
+	if changed, err := r.Refresh(map[string]*string{}); err != nil || !changed {
+		t.Fatalf("clearing: %v %v", changed, err)
+	}
+	if _, set := os.LookupEnv("HTTPS_PROXY"); set {
+		t.Fatal("cleared variable is still set")
+	}
+	if _, err := r.Refresh(map[string]*string{"PATH": str("/tmp")}); err == nil {
+		t.Fatal("refresh must reject other variables")
+	}
+}

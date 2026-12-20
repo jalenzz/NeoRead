@@ -6,10 +6,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"neoread.local/server/internal/networkprobe"
+	"neoread.local/server/internal/runtimeenv"
 )
 
 func TestValidateProxySettingsNormalizesManualHost(t *testing.T) {
@@ -131,5 +133,52 @@ func TestSystemProxyFollowsTheSystemResolver(t *testing.T) {
 	manual, _ := proxySelection(proxySettings{Mode: "manual", Host: "::1", Port: 7890})(req)
 	if manual.String() != "http://[::1]:7890" {
 		t.Fatal(manual)
+	}
+}
+
+func TestFollowSystemProxyUpdatesHelpersUntilTheLibraryCloses(t *testing.T) {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		t.Setenv(key, "")
+	}
+	var mu sync.Mutex
+	host := "first.example:8080"
+	previous := systemProxy
+	systemProxy = func(target *url.URL) *url.URL {
+		mu.Lock()
+		defer mu.Unlock()
+		return &url.URL{Scheme: "http", Host: host}
+	}
+	t.Cleanup(func() { systemProxy = previous })
+	previousRuntime := runtimeenv.Default
+	runtimeenv.Default = runtimeenv.New(true)
+	t.Cleanup(func() { runtimeenv.Default.Stop(); runtimeenv.Default = previousRuntime })
+	settings := proxySettings{Mode: "system"}
+	env, _ := resolveProxyEnvironment(settings)
+	if err := runtimeenv.Default.Apply("network", networkValues(env)); err != nil {
+		t.Fatal(err)
+	}
+	server := testLocalServer(t)
+	done := make(chan struct{})
+	go func() {
+		followSystemProxy(settings, server, 10*time.Millisecond)
+		close(done)
+	}()
+	mu.Lock()
+	host = "second.example:8080"
+	mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for os.Getenv("HTTPS_PROXY") != "http://second.example:8080" {
+		if time.Now().After(deadline) {
+			t.Fatalf("helpers kept %q", os.Getenv("HTTPS_PROXY"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := server.stop(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watch outlived the library service")
 	}
 }

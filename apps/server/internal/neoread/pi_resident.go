@@ -15,6 +15,12 @@ type piResidentWorker struct {
 	ready   chan struct{}
 	cancel  context.CancelFunc
 	done    chan struct{}
+	// users counts generations holding process; stale marks it for
+	// replacement once they finish.
+	users int
+	stale bool
+	// stop ends a retired process; tests replace it.
+	stop func(*piWorkerProcess)
 }
 
 // StartPiWorker starts the resident worker in the background after desktop
@@ -39,6 +45,9 @@ func (s *Server) runPiGeneration(ctx context.Context, request piRequest, event f
 		return piEvent{}, err
 	}
 	process := s.piWorker.acquire()
+	if process != nil {
+		defer s.piWorker.release(process)
+	}
 	if process == nil {
 		s.piWorker.mu.Lock()
 		ready, done := s.piWorker.ready, s.piWorker.done
@@ -57,6 +66,7 @@ func (s *Server) runPiGeneration(ctx context.Context, request piRequest, event f
 		if process == nil {
 			return piEvent{}, generationError(ErrorUpstream, "Pi Agent Server 尚未就绪")
 		}
+		defer s.piWorker.release(process)
 	}
 	return runResidentPi(ctx, s.Store.Root, request, event, tool, process)
 }
@@ -105,8 +115,54 @@ func (r *piResidentWorker) acquire() *piWorkerProcess {
 	case <-p.frames.done:
 		return nil
 	default:
+		r.users++
 		return p
 	}
+}
+
+// release ends a generation's use of p and retires p if it went stale.
+func (r *piResidentWorker) release(p *piWorkerProcess) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.users--
+	if r.stale && r.users == 0 && r.process == p {
+		r.retireLocked()
+	}
+}
+
+// refresh replaces the resident worker, which read its environment (the
+// proxy) when it started: at once when idle, else after its generations.
+func (r *piResidentWorker) refresh() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.process == nil {
+		return
+	}
+	r.stale = true
+	if r.users == 0 {
+		r.retireLocked()
+	}
+}
+
+func (r *piResidentWorker) retireLocked() {
+	p := r.process
+	r.process, r.ready, r.stale = nil, make(chan struct{}), false
+	pid := 0
+	if p.cmd != nil && p.cmd.Process != nil {
+		pid = p.cmd.Process.Pid
+	}
+	slog.Info("pi.resident.refresh", "pid", pid)
+	stop := r.stop
+	if stop == nil {
+		stop = (*piWorkerProcess).abort
+	}
+	stop(p)
+}
+
+// RefreshHelpers restarts the long-lived helpers so that they take the
+// current network environment; helpers started per task already do.
+func (s *Server) RefreshHelpers() {
+	s.piWorker.refresh()
 }
 
 func (r *piResidentWorker) supervise(ctx context.Context, root string, done chan struct{}) {
@@ -130,8 +186,10 @@ func (r *piResidentWorker) supervise(ctx context.Context, root string, done chan
 				case <-ctx.Done():
 				}
 				r.mu.Lock()
-				r.process = nil
-				r.ready = make(chan struct{})
+				// A refresh already replaced the process and its ready channel.
+				if r.process == p {
+					r.process, r.ready, r.stale = nil, make(chan struct{}), false
+				}
 				r.mu.Unlock()
 				cancelled := p.ctx.Err() != nil
 				p.abort()

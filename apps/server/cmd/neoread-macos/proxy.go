@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -256,4 +257,51 @@ func resolveProxyEnvironment(settings proxySettings) (map[string]string, string)
 		set("HTTPS_PROXY", systemProxy(&url.URL{Scheme: "https", Host: "chatgpt.com", Path: "/"}))
 	}
 	return env, ""
+}
+
+// networkValues turns a resolved environment into runtimeenv's values, an
+// empty value unsetting its variable.
+func networkValues(env map[string]string) map[string]*string {
+	network := map[string]*string{}
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		if value := env[key]; value != "" {
+			network[key] = &value
+		} else {
+			network[key] = nil
+		}
+	}
+	return network
+}
+
+// systemProxyInterval is how often the system proxy is read again;
+// netproxy caches its answers for five seconds.
+const systemProxyInterval = 15 * time.Second
+
+// followSystemProxy keeps Node helpers on the system's current proxy while
+// the library service runs. Go requests ask the system per URL already;
+// helpers read variables when they start, so the variables follow the
+// system and the resident worker is replaced when they change.
+func followSystemProxy(settings proxySettings, server *localServer, interval time.Duration) {
+	if settings.Mode != "system" || server == nil || server.rt == nil {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-server.rt.Done():
+			return
+		case <-ticker.C:
+		}
+		env, _ := resolveProxyEnvironment(settings)
+		changed, err := runtimeenv.Default.Refresh(networkValues(env))
+		if err != nil {
+			slog.Warn("proxy.system_refresh_failed", "error", err)
+			continue
+		}
+		if changed {
+			slog.Info("proxy.system_changed")
+			server.rt.Server.RefreshHelpers()
+		}
+	}
 }
