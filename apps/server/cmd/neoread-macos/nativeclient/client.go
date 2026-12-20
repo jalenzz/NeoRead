@@ -724,17 +724,15 @@ func (c *Client) ImportEndNote(ctx context.Context, body map[string]any) (map[st
 
 // --- Word / WPS Citation Transactions ---
 
-func (c *Client) CiteCall(ctx context.Context, transaction, method string, args any) (json.RawMessage, error) {
+func (c *Client) CiteOp(ctx context.Context, transaction string, op any) (json.RawMessage, error) {
 	var raw json.RawMessage
-	err := c.doJSON(ctx, http.MethodPost, "/api/cite/transactions/"+url.PathEscape(transaction)+"/call", map[string]any{
-		"method": method,
-		"args":   args,
-	}, &raw)
+	err := c.doJSON(ctx, http.MethodPost, "/api/cite/transactions/"+url.PathEscape(transaction)+"/call", op, &raw)
 	return raw, err
 }
 
 func (c *Client) CiteComplete(ctx context.Context, transaction, errText string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/cite/transactions/"+url.PathEscape(transaction)+"/complete", map[string]any{
-		"error": errText,
+		"activate": true,
+		"error":    errText,
 	}, nil)
 }
