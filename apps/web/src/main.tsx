@@ -37,6 +37,7 @@ const { token, apiBase } = readHostedSession(
   location.hash,
   sessionStorage.getItem("neoread-session"),
 );
+delete window.neoreadHost;
 if (token) {
   sessionStorage.setItem("neoread-session", token);
   history.replaceState(null, "", location.pathname + location.search);
