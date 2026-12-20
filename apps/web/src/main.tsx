@@ -14,6 +14,7 @@ import { initialDesktopTheme } from "./appearance";
 import { useReaderStore } from "./store";
 import { setLanguage, storedLanguage } from "./i18n";
 import { LanguageBoundary } from "./i18n/LanguageBoundary";
+import { readHostedSession } from "./hosted-session";
 migrateReaderPreferences();
 if (window.neoreadDesktop?.startupAppearance) {
   useReaderStore
@@ -31,15 +32,17 @@ const removeScrollbars = installScrollbars(document);
 if (import.meta.hot) import.meta.hot.dispose(removeScrollbars);
 const removeTeXCopy = installTeXCopy(document);
 if (import.meta.hot) import.meta.hot.dispose(removeTeXCopy);
-const token =
-  new URLSearchParams(location.hash.slice(1)).get("token") ||
-  sessionStorage.getItem("neoread-session") ||
-  "";
+const { token, apiBase } = readHostedSession(
+  window.neoreadHost,
+  location.hash,
+  sessionStorage.getItem("neoread-session"),
+);
+delete window.neoreadHost;
 if (token) {
   sessionStorage.setItem("neoread-session", token);
   history.replaceState(null, "", location.pathname + location.search);
 }
-configureAPI(token);
+configureAPI(token, apiBase);
 const removeDiagnostics = installDiagnostics(token);
 if (import.meta.hot) import.meta.hot.dispose(removeDiagnostics);
 const language = storedLanguage();

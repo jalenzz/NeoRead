@@ -100,6 +100,25 @@ type Server struct {
 }
 
 func NewServer(s *Store, token, web string) *Server { return &Server{Store: s, Token: token, Web: web} }
+
+func allowedAPIOrigin(origin, requestHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme == "mygo" && u.Host == "localhost" {
+		return true
+	}
+	return u.Scheme == "http" && (u.Host == requestHost || u.Host == "127.0.0.1:5173" || u.Host == "localhost:5173")
+}
+
+func writeAPICORS(w http.ResponseWriter, origin string) {
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-NeoRead-Undo-Session")
+	w.Header().Set("Access-Control-Max-Age", "600")
+	w.Header().Set("Access-Control-Expose-Headers", "Accept-Ranges, Content-Length, Content-Range, Content-Type, X-NeoRead-Request-ID")
+}
 func id() string                                    { b := make([]byte, 16); _, _ = rand.Read(b); return hex.EncodeToString(b) }
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -407,12 +426,18 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 403, "invalid host")
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" {
-			u, e := url.Parse(origin)
-			if e != nil || u.Scheme != "http" || (u.Host != r.Host && u.Host != "127.0.0.1:5173") {
-				fail(w, 403, "invalid origin")
-				return
-			}
+		w.Header().Add("Vary", "Origin")
+		origin := r.Header.Get("Origin")
+		if origin != "" && !allowedAPIOrigin(origin, r.Host) {
+			fail(w, 403, "invalid origin")
+			return
+		}
+		if origin != "" {
+			writeAPICORS(w, origin)
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")

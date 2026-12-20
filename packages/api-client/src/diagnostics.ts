@@ -3,6 +3,7 @@ import {
   diagnosticRoute,
   type DiagnosticEvent,
 } from "../../neoread-core/src/diagnostics";
+import { apiURL } from "./api-base";
 
 let reporter: ((event: DiagnosticEvent) => void) | undefined;
 export function setDiagnosticReporter(next?: (event: DiagnosticEvent) => void) {
@@ -41,7 +42,7 @@ export async function diagnosticFetch(path: string, init: RequestInit = {}) {
   const route = diagnosticRoute(path);
   const method = init.method || "GET";
   try {
-    const response = await fetch(path, init);
+    const response = await fetch(apiURL(path), init);
     reportRequestFinish({
       level: response.ok ? "info" : "error",
       event: "api.finish",

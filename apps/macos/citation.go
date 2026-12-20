@@ -169,7 +169,7 @@ func (s *citationService) onEvent(event citeEvent) {
 func (s *citationService) open(session *citationSession) {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:             "引注",
-		URL:               s.url + "/?citationWindow=1#token=" + url.QueryEscape(s.token),
+		URL:               "/?citationWindow=1",
 		Width:             740,
 		Height:            740,
 		Hidden:            true,
@@ -185,7 +185,7 @@ func (s *citationService) open(session *citationSession) {
 		SkipTaskbar:       true,
 		Page: mygo.PageOptions{
 			PreloadScript:        s.preload,
-			TrustedOrigins:       []string{s.url},
+			TrustedOrigins:       []string{hostedPageOrigin()},
 			BackgroundThrottling: mygo.ThrottlingOff,
 		},
 	})

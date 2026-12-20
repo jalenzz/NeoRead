@@ -11,7 +11,7 @@ import {
   figureNotes,
   setFigureNoteIds,
 } from "./figure-notes";
-import { api } from "@neoread/api";
+import { api, apiURL } from "@neoread/api";
 import type {
   Annotation,
   Document,
@@ -395,6 +395,8 @@ export class EPUBReaderAdapter implements ReaderAdapter {
         if (order) element.dataset.epubOrder = order;
       }
       for (const image of template.content.querySelectorAll("img")) {
+        const src = image.getAttribute("src");
+        if (src?.startsWith("/pub/")) image.setAttribute("src", apiURL(src));
         image.decoding = "async";
         image.addEventListener("load", () => this.preserveAnchor(), {
           signal: this.abort.signal,

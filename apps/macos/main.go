@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -178,6 +179,33 @@ func allowPagePermission(req mygo.PermissionRequest, allowedOrigin string) bool 
 		}
 	}
 	return true
+}
+
+// hostedDevURL mirrors mygo: a leftover MYGO_DEV_URL is ignored outside dev.
+func hostedDevURL() string {
+	if !mygo.IsDev() {
+		return ""
+	}
+	return os.Getenv("MYGO_DEV_URL")
+}
+
+func hostedPageOrigin() string {
+	if dev := hostedDevURL(); dev != "" {
+		return originOf(dev)
+	}
+	return "mygo://localhost"
+}
+
+func attachFrontend(web string) error {
+	if hostedDevURL() != "" {
+		return nil
+	}
+	index := filepath.Join(web, "index.html")
+	if _, err := os.Stat(index); err != nil {
+		return fmt.Errorf("缺少前端页面 %s: %w", index, err)
+	}
+	mygo.SetFrontend(os.DirFS(web))
+	return nil
 }
 
 func main() {
@@ -350,6 +378,9 @@ func (s *appState) start() error {
 	if err != nil {
 		return err
 	}
+	if err := attachFrontend(paths.web); err != nil {
+		return err
+	}
 	diagnostics := newDiagnosticLogs(paths.logs)
 	diagnostics.record("desktop.start", "")
 	s.mu.Lock()
@@ -469,7 +500,7 @@ func (s *appState) start() error {
 	if err := server.postJSON("/api/desktop-runtime/network", network); err != nil {
 		diagnostics.record("startup.network_delivery_failed", err.Error())
 	}
-	preload, err := preloadScript(startupAppearance{})
+	preload, err := preloadScript(startupAppearance{}, server.token, server.url)
 	if err != nil {
 		_ = server.stop()
 		return err
@@ -623,7 +654,7 @@ func (s *appState) openMainWindow() error {
 	}
 	appearance := appearanceOnly(settings)
 	mygo.Theme.SetSource(themeSource(appearance.Appearance))
-	preload, err := preloadScript(appearance)
+	preload, err := preloadScript(appearance, token, pageURL)
 	if err != nil {
 		return err
 	}
@@ -632,7 +663,8 @@ func (s *appState) openMainWindow() error {
 	if recovery {
 		target += "?libraryRecovery=1"
 	} else {
-		target += "#token=" + url.QueryEscape(token)
+		origin = hostedPageOrigin()
+		target = "/"
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:                "NeoRead",
@@ -705,12 +737,16 @@ func (s *appState) openMainWindow() error {
 	return nil
 }
 
-func preloadScript(appearance startupAppearance) (string, error) {
+func preloadScript(appearance startupAppearance, token, apiBase string) (string, error) {
 	payload, err := json.Marshal(appearance)
 	if err != nil {
 		return "", err
 	}
-	return "window.__NEOREAD_STARTUP_APPEARANCE__=" + string(payload) + ";\n" + preloadJS, nil
+	host, err := json.Marshal(map[string]string{"token": token, "apiBase": apiBase})
+	if err != nil {
+		return "", err
+	}
+	return "window.__NEOREAD_STARTUP_APPEARANCE__=" + string(payload) + ";\nwindow.neoreadHost = " + string(host) + ";\n" + preloadJS, nil
 }
 
 func (s *appState) handleClose(e *mygo.CloseEvent) {
