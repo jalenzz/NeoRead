@@ -61,14 +61,46 @@ type SearchResult struct {
 	FromOCR  bool     `json:"fromOcr,omitempty"`
 }
 
+// OCRLine represents a recognized text line on a scanned PDF page.
+type OCRLine struct {
+	Text   string `json:"text"`
+	Bounds Rect   `json:"bounds"`
+}
+
+// Block mirrors NeoRead's PDFBlock layout unit for figure preservation,
+// hover block actions, OCR text selection, and high-res figure rendering.
+type Block struct {
+	ID       string    `json:"id"`
+	Page     int       `json:"page"`
+	Label    string    `json:"label"`
+	Bounds   Rect      `json:"bounds"`
+	Text     string    `json:"text"`
+	OCR      bool      `json:"ocr,omitempty"`
+	OCRLines []OCRLine `json:"ocrLines,omitempty"`
+	IsImage  bool      `json:"isImage,omitempty"`
+	Caption  string    `json:"caption,omitempty"`
+}
+
+// AnnotationCard stores per-annotation pinned note card geometry relative to
+// the annotation anchor on the PDF page.
+type AnnotationCard struct {
+	HasPageOffset bool    `json:"hasPageOffset,omitempty"`
+	PageX         float64 `json:"pageX,omitempty"`
+	PageY         float64 `json:"pageY,omitempty"`
+	Width         float64 `json:"w,omitempty"`
+	Height        float64 `json:"h,omitempty"`
+}
+
 // Annotation is the subset of NeoRead annotation fields displayed by the PDF canvas.
 type Annotation struct {
-	ID       string   `json:"id"`
-	Kind     string   `json:"kind"` // highlight | underline | note | question | bookmark
-	Location Location `json:"location"`
-	Quote    string   `json:"quote"`
-	Note     string   `json:"note"`
-	Color    string   `json:"color"`
+	ID            string         `json:"id"`
+	Kind          string         `json:"kind"` // highlight | underline | note | question | bookmark
+	Location      Location       `json:"location"`
+	Quote         string         `json:"quote"`
+	Note          string         `json:"note"`
+	Color         string         `json:"color"`
+	FigureBlockID string         `json:"figureBlockId,omitempty"`
+	Card          AnnotationCard `json:"card,omitempty"`
 }
 
 // ThemeConfig configures light/sepia/dark rendering for the PDF reader.
@@ -88,15 +120,18 @@ type ExportResult struct {
 
 // MountOptions carries initial document context when the reading host mounts a PDF view.
 type MountOptions struct {
-	DocumentID  string
-	Title       string
-	FilePath    string
-	InitialLoc  Location
-	InitialZoom float64
-	FitWidth    bool
-	Theme       ThemeConfig
-	Annotations []Annotation
-	TOC         []TOCItem
+	DocumentID      string
+	Title           string
+	FilePath        string
+	InitialLoc      Location
+	InitialZoom     float64
+	FitWidth        bool
+	Theme           ThemeConfig
+	Annotations     []Annotation
+	TOC             []TOCItem
+	Blocks          []Block
+	AlwaysShowCards bool
+	CardOpacity     float64
 }
 
 // Controller drives an already-mounted native PDF reader instance and subscribes
@@ -130,6 +165,23 @@ type Controller interface {
 	OnSelection(fn func(sel Selection)) io.Closer
 	OnAnnotationClick(fn func(ids []string)) io.Closer
 	OnExternalLink(fn func(rawURL string)) io.Closer
+}
+
+// RichController extends Controller with native PDFKit capabilities: layout
+// blocks (OCR & figure dark-mode fallback), pinned note cards, floating block
+// action toolbars, high-res vector figure cropping, and internal link origins.
+type RichController interface {
+	Controller
+
+	SetBlocks(blocks []Block)
+	SetAlwaysShowCards(enabled bool, opacity float64)
+	FocusBlock(blockID string, layout string) error
+	RenderBlockImage(blockID string, width int) ([]byte, error)
+
+	OnAnnotationCardChanged(fn func(id string, card AnnotationCard)) io.Closer
+	OnBlockAction(fn func(blockID string, action string)) io.Closer
+	OnBlockFocus(fn func(blockID string)) io.Closer
+	OnInternalLink(fn func(origin Location)) io.Closer
 }
 
 // Provider mounts a native PDF reader view into the current MyGo UI container
@@ -174,6 +226,9 @@ func (p PlaceholderProvider) Mount(opts MountOptions) (Controller, error) {
 		theme:       opts.Theme,
 		toc:         append([]TOCItem(nil), opts.TOC...),
 		annotations: append([]Annotation(nil), opts.Annotations...),
+		blocks:      append([]Block(nil), opts.Blocks...),
+		alwaysCards: opts.AlwaysShowCards,
+		cardOpacity: opts.CardOpacity,
 
 		pageSig:        ui.NewSignal(initialPage),
 		pagesSig:       ui.NewSignal(pages),
@@ -190,6 +245,10 @@ func (p PlaceholderProvider) Mount(opts MountOptions) (Controller, error) {
 		selectionSubs:  map[int]func(Selection){},
 		annotationSubs: map[int]func([]string){},
 		linkSubs:       map[int]func(string){},
+		cardSubs:       map[int]func(string, AnnotationCard){},
+		blockActSubs:   map[int]func(string, string){},
+		blockFocusSubs: map[int]func(string){},
+		internalSubs:   map[int]func(Location){},
 	}
 
 	c := ui.Current()
@@ -213,6 +272,9 @@ type PlaceholderController struct {
 	selection   Selection
 	toc         []TOCItem
 	annotations []Annotation
+	blocks      []Block
+	alwaysCards bool
+	cardOpacity float64
 	closed      bool
 	post        func(func())
 
@@ -233,6 +295,10 @@ type PlaceholderController struct {
 	selectionSubs  map[int]func(Selection)
 	annotationSubs map[int]func([]string)
 	linkSubs       map[int]func(string)
+	cardSubs       map[int]func(string, AnnotationCard)
+	blockActSubs   map[int]func(string, string)
+	blockFocusSubs map[int]func(string)
+	internalSubs   map[int]func(Location)
 }
 
 var (
@@ -669,4 +735,137 @@ func (c *PlaceholderController) OnExternalLink(fn func(rawURL string)) io.Closer
 		delete(c.linkSubs, id)
 		c.mu.Unlock()
 	})
+}
+
+func (c *PlaceholderController) SetBlocks(blocks []Block) {
+	c.mu.Lock()
+	c.blocks = append([]Block(nil), blocks...)
+	c.mu.Unlock()
+}
+
+func (c *PlaceholderController) SetAlwaysShowCards(enabled bool, opacity float64) {
+	c.mu.Lock()
+	c.alwaysCards = enabled
+	c.cardOpacity = opacity
+	c.mu.Unlock()
+}
+
+func (c *PlaceholderController) FocusBlock(blockID string, _ string) error {
+	c.mu.Lock()
+	var target *Block
+	for i := range c.blocks {
+		if c.blocks[i].ID == blockID {
+			b := c.blocks[i]
+			target = &b
+			break
+		}
+	}
+	c.mu.Unlock()
+	if target == nil {
+		return fmt.Errorf("block %q not found", blockID)
+	}
+	return c.GoTo(Location{Page: target.Page, X: target.Bounds.X, Y: target.Bounds.Y, HasXY: true})
+}
+
+func (c *PlaceholderController) RenderBlockImage(blockID string, _ int) ([]byte, error) {
+	return nil, fmt.Errorf("placeholder reader does not render vector images for %s", blockID)
+}
+
+func (c *PlaceholderController) OnAnnotationCardChanged(fn func(id string, card AnnotationCard)) io.Closer {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	if c.cardSubs != nil {
+		c.cardSubs[id] = fn
+	}
+	c.mu.Unlock()
+	return subCloser(func() {
+		c.mu.Lock()
+		delete(c.cardSubs, id)
+		c.mu.Unlock()
+	})
+}
+
+func (c *PlaceholderController) OnBlockAction(fn func(blockID string, action string)) io.Closer {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	if c.blockActSubs != nil {
+		c.blockActSubs[id] = fn
+	}
+	c.mu.Unlock()
+	return subCloser(func() {
+		c.mu.Lock()
+		delete(c.blockActSubs, id)
+		c.mu.Unlock()
+	})
+}
+
+func (c *PlaceholderController) OnBlockFocus(fn func(blockID string)) io.Closer {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	if c.blockFocusSubs != nil {
+		c.blockFocusSubs[id] = fn
+	}
+	c.mu.Unlock()
+	return subCloser(func() {
+		c.mu.Lock()
+		delete(c.blockFocusSubs, id)
+		c.mu.Unlock()
+	})
+}
+
+func (c *PlaceholderController) OnInternalLink(fn func(origin Location)) io.Closer {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	if c.internalSubs != nil {
+		c.internalSubs[id] = fn
+	}
+	c.mu.Unlock()
+	return subCloser(func() {
+		c.mu.Lock()
+		delete(c.internalSubs, id)
+		c.mu.Unlock()
+	})
+}
+
+// EmitCardChanged simulates a native card drag/resize event in tests.
+func (c *PlaceholderController) EmitCardChanged(annID string, card AnnotationCard) {
+	c.mu.Lock()
+	subs := make([]func(string, AnnotationCard), 0, len(c.cardSubs))
+	for _, fn := range c.cardSubs {
+		subs = append(subs, fn)
+	}
+	c.mu.Unlock()
+	for _, fn := range subs {
+		fn(annID, card)
+	}
+}
+
+// EmitBlockAction simulates a native floating block toolbar action in tests.
+func (c *PlaceholderController) EmitBlockAction(blockID, action string) {
+	c.mu.Lock()
+	subs := make([]func(string, string), 0, len(c.blockActSubs))
+	for _, fn := range c.blockActSubs {
+		subs = append(subs, fn)
+	}
+	c.mu.Unlock()
+	for _, fn := range subs {
+		fn(blockID, action)
+	}
+}
+
+// EmitInternalLink simulates an internal PDF link click in tests.
+func (c *PlaceholderController) EmitInternalLink(origin Location) {
+	c.mu.Lock()
+	subs := make([]func(Location), 0, len(c.internalSubs))
+	for _, fn := range c.internalSubs {
+		subs = append(subs, fn)
+	}
+	c.mu.Unlock()
+	for _, fn := range subs {
+		fn(origin)
+	}
 }
