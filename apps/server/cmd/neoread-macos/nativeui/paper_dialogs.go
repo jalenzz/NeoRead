@@ -62,10 +62,10 @@ func renderFigurePreviewDialog(app *AppStore, panel ui.Element) {
 	}
 	panel.Label(title).Style(s.Width(760), s.MaxWidth(920))
 
-	bmpSig := ui.NewSignalFunc[ui.ImageSource](nil, nil)
+	var bmp *ui.Bitmap
 	if len(fig.ImageBytes) > 0 {
-		if bmp, err := ui.DecodeBitmap(fig.ImageBytes); err == nil && bmp != nil {
-			bmpSig.Set(bmp)
+		if decoded, err := ui.DecodeBitmap(fig.ImageBytes); err == nil && decoded != nil {
+			bmp = decoded
 		}
 	}
 
@@ -78,13 +78,13 @@ func renderFigurePreviewDialog(app *AppStore, panel ui.Element) {
 		})
 
 		ui.Box().Style(s.Width(s.Fill), s.Height(460), s.Radius(8), s.BorderWidth(1), s.BorderColor(colorBorder), s.Background(colorSurface), s.Padding(8)).Children(func() {
-			ui.Show(func() bool { return bmpSig.Get() != nil }, func() {
-				ui.Image(bmpSig).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
-			}, func() {
+			if bmp != nil {
+				ui.Image(bmp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+			} else {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 					ui.Text("无法解码矢量图像预览").Style(styleMuted)
 				})
-			})
+			}
 		})
 
 		if strings.TrimSpace(fig.Caption) != "" {
