@@ -29,25 +29,27 @@ func renderNoteEditorPane(
 	}
 
 	ui.Column().Style(styleInspectorSurface).Children(func() {
-		// Note editor header.
+		// Note editor header (two-tier layout so title and dirty badge never wrap in narrow panes).
 		ui.Row().Style(s.Width(s.Fill), s.Padding(8, 10, 8, 10), s.Gap(6), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colorBorderSubtle)).Children(func() {
-			ui.Text("文档笔记").Style(styleSubtitle)
+			ui.Text("文档笔记").Style(s.Of(styleSubtitle, s.NoWrap(true), s.Shrink(0)))
 			ui.Show(noteDirty, func() {
-				ui.Text("未保存").Style(styleBrandPill)
+				ui.Text("未保存").Style(s.Of(styleBrandPill, s.NoWrap(true), s.Shrink(0)))
 			})
 			ui.Spacer()
-			ui.Segmented(viewMode, "编辑", "分栏", "预览").Label("笔记视图模式")
-			ui.PrimaryButton("保存").Disabled(noteSaving).OnClick(onSave)
+			ui.PrimaryButton("保存").Style(s.Shrink(0)).Disabled(noteSaving).OnClick(onSave)
 		})
 
-		// Pure-native Markdown formatting toolbar.
-		ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10, 6, 10), s.Gap(4), s.Wrap(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colorBorderSubtle)).Children(func() {
-			ui.Button("H2").OnClick(func() { appendSnippet("\n## 小节标题\n") })
-			ui.Button("粗体").OnClick(func() { appendSnippet("**重点**") })
-			ui.Button("列表").OnClick(func() { appendSnippet("\n- 要点\n") })
-			ui.Button("引用").OnClick(func() { appendSnippet("\n> 引用内容\n") })
-			ui.Button("页码锚点").OnClick(func() {
-				appendSnippet(fmt.Sprintf(" [p.%d] ", currentPage.Peek()))
+		// Mode switcher + pure-native Markdown formatting toolbar.
+		ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10, 6, 10), s.Gap(6), s.Wrap(true), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colorBorderSubtle)).Children(func() {
+			ui.Segmented(viewMode, "编辑", "分栏", "预览").Label("笔记视图模式").Style(s.Shrink(0))
+			ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
+				ui.Button("H2").OnClick(func() { appendSnippet("\n## 小节标题\n") })
+				ui.Button("粗体").OnClick(func() { appendSnippet("**重点**") })
+				ui.Button("列表").OnClick(func() { appendSnippet("\n- 要点\n") })
+				ui.Button("引用").OnClick(func() { appendSnippet("\n> 引用内容\n") })
+				ui.Button("页码锚点").OnClick(func() {
+					appendSnippet(fmt.Sprintf(" [p.%d] ", currentPage.Peek()))
+				})
 			})
 		})
 
