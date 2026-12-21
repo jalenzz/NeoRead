@@ -82,7 +82,7 @@ func TestPaperLibraryTableFilterInspectorGraphAndDialogs(t *testing.T) {
 	// Switch to PaperGraph and verify nodes/edges render and canvas paints.
 	app.ActiveNav.Set(ViewGraph)
 	tt.Frame()
-	if !tt.HasText("2 节点 · 1 连线") {
+	if !tt.HasText("2 节点 · 1 边") {
 		t.Fatalf("expected 2 nodes and 1 edge in graph, got %q", tt.Texts())
 	}
 	if img := tt.Image(); img == nil {

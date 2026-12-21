@@ -201,13 +201,13 @@ func renderPaperTablePane(app *AppStore) {
 				case 0: // Title + translated title + favorite + processing
 					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 						if d.Favorite {
-							ui.Text("★").Style(s.FontSize(12), s.TextColor(colorBrand))
+							ui.Text("★").Style(s.FontSize(12), s.TextColor(colorBrand), s.Shrink(0))
 						}
 						title := docDisplayTitle(d)
 						if d.Metadata.TranslatedTitle != "" && d.Metadata.TranslatedTitle != title {
 							title += " — " + d.Metadata.TranslatedTitle
 						}
-						ui.Text(title).Style(s.FontSize(13), s.NoWrap(true), s.Grow(1))
+						ui.Text(title).Style(s.FontSize(13), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"), s.Grow(1))
 						ui.Show(func() bool {
 							p, ok := app.Processing.Get()[d.ID]
 							return ok && p.Status == "running"
@@ -220,16 +220,16 @@ func renderPaperTablePane(app *AppStore) {
 					if author == "" {
 						author = "—"
 					}
-					ui.Text(author).Style(s.FontSize(12), s.TextColor(colorInkSecondary), s.NoWrap(true))
+					ui.Text(author).Style(s.FontSize(12), s.Opacity(0.78), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"), s.Width(s.Fill))
 				case 2: // Year
 					y := DocumentYear(d)
 					label := "—"
 					if y > 0 {
 						label = fmt.Sprint(y)
 					}
-					ui.Text(label).Style(s.FontSize(12), s.TextColor(colorInkSecondary))
+					ui.Text(label).Style(s.FontSize(12), s.Opacity(0.78), s.NoWrap(true))
 				case 3: // Venue + rank badge
-					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 						venue := d.Metadata.VenueShort
 						if venue == "" {
 							venue = d.Metadata.Venue
@@ -237,33 +237,35 @@ func renderPaperTablePane(app *AppStore) {
 						if venue == "" {
 							venue = "—"
 						}
-						ui.Text(venue).Style(s.FontSize(12), s.TextColor(colorInkSecondary), s.NoWrap(true))
+						ui.Text(venue).Style(s.FontSize(12), s.Opacity(0.78), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"), s.Grow(1))
 						if badge := inferVenueRankBadge(d.Metadata.Venue, d.Metadata.VenueShort); badge != "" {
-							ui.Text(badge).Style(styleBrandPill)
+							ui.Text(badge).Style(s.Of(styleBrandPill, s.Shrink(0)))
 						}
 					})
 				case 4: // Reading status
-					ui.Text(readingStatusLabel(d.ReadingStatus)).Style(stylePill)
+					ui.Text(readingStatusLabel(d.ReadingStatus)).Style(s.Of(stylePill, s.TextColor(colorInk), s.NoWrap(true)))
 				case 5: // Rating
 					r := "—"
 					if d.Metadata.Rating > 0 {
 						r = strings.Repeat("★", min(d.Metadata.Rating, 5))
+						ui.Text(r).Style(s.FontSize(12), s.TextColor(colorWarn), s.NoWrap(true))
+					} else {
+						ui.Text(r).Style(s.FontSize(12), s.Opacity(0.65), s.NoWrap(true))
 					}
-					ui.Text(r).Style(s.FontSize(12), s.TextColor(colorWarn))
 				case 6: // Tags
 					tags := "—"
 					if len(d.Tags) > 0 {
 						tags = strings.Join(d.Tags, ", ")
 					}
-					ui.Text(tags).Style(s.FontSize(11), s.TextColor(colorInkMuted), s.NoWrap(true))
+					ui.Text(tags).Style(s.FontSize(11), s.Opacity(0.72), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"), s.Width(s.Fill))
 				case 7: // Progress
-					ui.Text(fmt.Sprintf("%.0f%%", d.Percentage*100)).Style(s.FontSize(12), s.TextColor(colorInkMuted))
+					ui.Text(fmt.Sprintf("%.0f%%", d.Percentage*100)).Style(s.FontSize(12), s.Opacity(0.72), s.NoWrap(true))
 				case 8: // CreatedAt
 					dateStr := d.CreatedAt
 					if len(dateStr) >= 10 {
 						dateStr = dateStr[:10]
 					}
-					ui.Text(dateStr).Style(s.FontSize(11), s.TextColor(colorInkMuted))
+					ui.Text(dateStr).Style(s.FontSize(11), s.Opacity(0.72), s.NoWrap(true))
 				}
 			}).
 				Sort(sortOrder).

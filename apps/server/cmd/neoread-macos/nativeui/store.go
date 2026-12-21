@@ -149,7 +149,7 @@ func DefaultShortcuts() map[string]string {
 	return map[string]string{
 		"quickFind":     (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK}).Accelerator(),
 		"openSettings":  (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma}).Accelerator(),
-		"toggleSidebar": (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}).Accelerator(),
+		"toggleSidebar": (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyB}).Accelerator(),
 		"closeTab":      (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW}).Accelerator(),
 		"saveNote":      (ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}).Accelerator(),
 	}

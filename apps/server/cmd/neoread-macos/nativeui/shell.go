@@ -14,6 +14,8 @@ import (
 	"neoread.local/server/internal/neoread"
 )
 
+var iconPlus = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`))
+
 // MainView returns the root view function for the macOS native main window.
 // Per MyGo 1.0 rules, it runs once when the window opens; all updates flow
 // through reactive signals.
@@ -71,7 +73,7 @@ func MainView(app *AppStore) func() {
 			bind("openSettings", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma}, func() {
 				app.SettingsOpen.Set(true)
 			})
-			bind("toggleSidebar", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}, func() {
+			bind("toggleSidebar", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyB}, func() {
 				app.SidebarCollapsed.Update(func(v bool) bool { return !v })
 			})
 			bind("closeTab", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW}, func() {
@@ -101,7 +103,7 @@ func MainView(app *AppStore) func() {
 				{ID: "action:settings", Title: tr(lang, "打开设置", "Open Settings"), Keywords: "preferences settings config", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma}},
 				{ID: "action:mode-papers", Title: tr(lang, "切换到论文库", "Switch to Papers Library"), Keywords: "papers library"},
 				{ID: "action:mode-books", Title: tr(lang, "切换到书籍库", "Switch to Books Library"), Keywords: "books library"},
-				{ID: "action:toggle-sidebar", Title: tr(lang, "切换侧边栏显示", "Toggle Sidebar"), Keywords: "sidebar panel", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}},
+				{ID: "action:toggle-sidebar", Title: tr(lang, "切换侧边栏显示", "Toggle Sidebar"), Keywords: "sidebar panel", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyB}},
 				{ID: "nav:" + ViewAll, Title: tr(lang, "全部文档", "All Documents"), Keywords: "all"},
 				{ID: "nav:" + ViewFavorites, Title: tr(lang, "收藏", "Favorites"), Keywords: "star favorite"},
 				{ID: "nav:" + ViewTrash, Title: tr(lang, "回收站", "Trash"), Keywords: "trash deleted"},
@@ -331,6 +333,7 @@ func renderSidebar(app *AppStore) {
 					return tr(app.Lang.Get(), "分类", "Folders")
 				}, foldersOpen, ui.SidebarSectionOptions{
 					Action: &ui.SidebarAction{
+						Icon:    iconPlus,
 						Label:   "新建分类",
 						OnClick: func() { app.ActiveDialog.Set("category") },
 					},
@@ -349,6 +352,7 @@ func renderSidebar(app *AppStore) {
 					return tr(app.Lang.Get(), "智能分类", "Smart Folders")
 				}, smartOpen, ui.SidebarSectionOptions{
 					Action: &ui.SidebarAction{
+						Icon:    iconPlus,
 						Label:   "新建智能分类",
 						OnClick: func() { app.ActiveDialog.Set("smart-category") },
 					},
@@ -365,6 +369,7 @@ func renderSidebar(app *AppStore) {
 					return tr(app.Lang.Get(), "标签看板", "Tag Boards")
 				}, boardsOpen, ui.SidebarSectionOptions{
 					Action: &ui.SidebarAction{
+						Icon:  iconPlus,
 						Label: "新建标签看板",
 						OnClick: func() {
 							app.DialogBoardID.Set("")

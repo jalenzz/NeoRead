@@ -19,7 +19,11 @@ func renderSettingsGeneral(app *AppStore) {
 	appearanceSig := ui.NewSignal(settingString(cfg, "appearance", app.Appearance.Peek()))
 	systemLightSig := ui.NewSignal(settingString(cfg, "systemLightMode", "light"))
 	darkContrastSig := ui.NewSignal(settingString(cfg, "pdfDarkContrast", "soft"))
-	defaultModeSig := ui.NewSignal(settingString(cfg, "libraryMode", app.LibraryMode.Peek()))
+	defaultLibrary := settingString(cfg, "libraryMode", "")
+	if defaultLibrary != ModePapers && defaultLibrary != ModeBooks {
+		defaultLibrary = ModePapers
+	}
+	defaultModeSig := ui.NewSignal(defaultLibrary)
 	fontScaleSig := ui.NewSignal(settingString(cfg, "displayScale", "100%"))
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(14)).Children(func() {
@@ -137,16 +141,31 @@ func renderSettingsReading(app *AppStore) {
 
 		ui.Divider()
 		ui.Text("高亮预设颜色").Style(styleSectionHeader)
-		ui.Row().Style(s.Gap(14), s.Wrap(true), s.Align(s.Center)).Children(func() {
-			colorSwatchField("重点黄", hlYellow)
-			colorSwatchField("笔记蓝", hlBlue)
-			colorSwatchField("定义绿", hlGreen)
-			colorSwatchField("疑问红", hlPink)
+		activeSwatch := ui.NewSignal("yellow")
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			highlightPresetChip("yellow", "重点黄", hlYellow, activeSwatch)
+			highlightPresetChip("blue", "笔记蓝", hlBlue, activeSwatch)
+			highlightPresetChip("green", "定义绿", hlGreen, activeSwatch)
+			highlightPresetChip("pink", "疑问红", hlPink, activeSwatch)
 			ui.Button("恢复默认色").OnClick(func() {
 				hlYellow.Set(s.Hex("#f6d365"))
 				hlBlue.Set(s.Hex("#93c5fd"))
 				hlGreen.Set(s.Hex("#86efac"))
 				hlPink.Set(s.Hex("#fda4af"))
+			})
+		})
+		ui.Box().Style(s.Padding(6, 0, 0, 0)).Children(func() {
+			ui.DynamicOn(activeSwatch.Get, func(key string) {
+				switch key {
+				case "blue":
+					ui.ColorPicker(hlBlue).Label("笔记蓝")
+				case "green":
+					ui.ColorPicker(hlGreen).Label("定义绿")
+				case "pink":
+					ui.ColorPicker(hlPink).Label("疑问红")
+				default:
+					ui.ColorPicker(hlYellow).Label("重点黄")
+				}
 			})
 		})
 
@@ -168,10 +187,17 @@ func renderSettingsReading(app *AppStore) {
 	})
 }
 
-func colorSwatchField(label string, sig *ui.Signal[s.Color]) {
-	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-		ui.Text(label).Style(styleSmall)
-		ui.ColorPicker(sig).Label(label)
+func highlightPresetChip(key, label string, sig *ui.Signal[s.Color], active *ui.Signal[string]) {
+	ui.Button(func() string {
+		return fmt.Sprintf("%s %s", label, colorToHex(sig.Get()))
+	}).Label(label).Style(s.Dynamic(func() s.Attr {
+		base := s.Of(s.Padding(5, 10, 5, 10), s.Radius(6), s.FontSize(12), s.BorderWidth(1))
+		if active.Get() == key {
+			return s.Of(base, s.BorderColor(colorBrand), s.Background(colorBrandSoft))
+		}
+		return s.Of(base, s.BorderColor(colorBorder), s.Background(colorSurface))
+	})).OnClick(func() {
+		active.Set(key)
 	})
 }
 
@@ -873,7 +899,7 @@ func renderSettingsShortcuts(app *AppStore) {
 	saved := app.Shortcuts.Peek()
 	quickFindKey := ui.NewSignal(parseShortcutOrDefault(saved, "quickFind", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK}))
 	settingsKey := ui.NewSignal(parseShortcutOrDefault(saved, "openSettings", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma}))
-	sidebarKey := ui.NewSignal(parseShortcutOrDefault(saved, "toggleSidebar", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}))
+	sidebarKey := ui.NewSignal(parseShortcutOrDefault(saved, "toggleSidebar", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyB}))
 	closeTabKey := ui.NewSignal(parseShortcutOrDefault(saved, "closeTab", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW}))
 	saveNoteKey := ui.NewSignal(parseShortcutOrDefault(saved, "saveNote", ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS}))
 
@@ -891,7 +917,7 @@ func renderSettingsShortcuts(app *AppStore) {
 			ui.Button("恢复默认").OnClick(func() {
 				quickFindKey.Set(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyK})
 				settingsKey.Set(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyComma})
-				sidebarKey.Set(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyBackslash})
+				sidebarKey.Set(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyB})
 				closeTabKey.Set(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyW})
 				saveNoteKey.Set(ui.KeyShortcut{Mods: ui.Cmd, Key: ui.KeyS})
 			})

@@ -239,13 +239,14 @@ var (
 	slotSurface = s.Of(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Align(s.Center), s.Justify(s.Center),
-		s.Padding(24),
+		s.Padding(16),
 		s.Background(s.LightDark(s.Hex("#f6f5f1"), s.Hex("#1b1a1c"))),
 	)
 	slotCard = s.Of(
-		s.Width(480),
-		s.Padding(24),
-		s.Gap(12),
+		s.Width(s.Fill),
+		s.MaxWidth(480),
+		s.Padding(20),
+		s.Gap(10),
 		s.Radius(12),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),
@@ -253,7 +254,7 @@ var (
 	)
 	slotTitle = s.Of(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 	slotMuted = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	slotMono  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+	slotMono  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.MaxLines(1), s.Ellipsis("…"), s.Width(s.Fill))
 )
 
 func (c *PlaceholderController) render() {

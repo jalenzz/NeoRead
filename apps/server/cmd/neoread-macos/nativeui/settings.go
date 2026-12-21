@@ -59,10 +59,18 @@ func renderSettingsDialog(app *AppStore) {
 
 			// Body: Left category sidebar + right detail scroll view.
 			ui.Row().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				ui.Column().Style(s.Of(styleSidebarSurface, s.Width(200), s.Padding(10), s.Gap(4))).Children(func() {
+				ui.Column().Style(s.Of(styleSidebarSurface, s.Width(200), s.Padding(10), s.Gap(2))).Children(func() {
 					ui.For(visibleCats, func(c settingsCategory) string { return c.ID }, func(cat settingsCategory) {
 						ui.Button(cat.Label).Style(s.Dynamic(func() s.Attr {
-							base := s.Of(s.Width(s.Fill), s.Justify(s.Start), s.Padding(7, 10, 7, 10), s.Radius(7), s.FontSize(12))
+							base := s.Of(
+								s.Width(s.Fill),
+								s.Justify(s.Start),
+								s.Padding(7, 10, 7, 10),
+								s.Radius(7),
+								s.FontSize(12),
+								s.BorderWidth(0),
+								s.Background(s.Transparent),
+							)
 							if app.SettingsSection.Get() == cat.ID {
 								return s.Of(base, s.Background(colorBrandSoft), s.TextColor(colorBrand), s.FontWeight(s.Medium))
 							}

@@ -136,20 +136,20 @@ func renderPaperGraph(app *AppStore) {
 
 	ui.Split(app.InspectorWidth, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			// Graph toolbar.
-			ui.Row().Style(styleToolbar).Children(func() {
-				ui.Button("返回论文列表").OnClick(func() { app.ActiveNav.Set(ViewAll) })
-				ui.Checkbox(includeTags, "显示同标签连线")
+			// Graph toolbar (compact so controls never wrap or clip even with inspector open).
+			ui.Row().Style(s.Of(styleToolbar, s.Gap(6))).Children(func() {
+				ui.Button("返回列表").Label("返回论文列表").Style(s.Shrink(0)).OnClick(func() { app.ActiveNav.Set(ViewAll) })
+				ui.Checkbox(includeTags, "同标签").Label("显示同标签连线").Style(s.Shrink(0))
 				ui.Spacer()
 				ui.Text(func() string {
 					g := layoutMemo.Get()
-					return fmt.Sprintf("%d 节点 · %d 连线", len(g.Nodes), len(g.Edges))
-				}).Style(styleMuted)
-				ui.Button("缩小").OnClick(func() {
+					return fmt.Sprintf("%d 节点 · %d 边", len(g.Nodes), len(g.Edges))
+				}).Style(s.Of(styleMuted, s.NoWrap(true), s.Shrink(0)))
+				ui.Button("−").Label("缩小").Style(s.Shrink(0)).OnClick(func() {
 					zoom.Update(func(v float32) float32 { return max(0.5, v-0.15) })
 				})
-				ui.Button("重置").OnClick(func() { zoom.Set(1.0) })
-				ui.Button("放大").OnClick(func() {
+				ui.Button("100%").Label("重置").Style(s.Shrink(0)).OnClick(func() { zoom.Set(1.0) })
+				ui.Button("+").Label("放大").Style(s.Shrink(0)).OnClick(func() {
 					zoom.Update(func(v float32) float32 { return min(2.0, v+0.15) })
 				})
 			})

@@ -155,11 +155,15 @@ func renderPaperDetail(app *AppStore) {
 							labeledField("DOI", doiSig, "10.xxxx/...")
 							labeledField("arXiv", arxivSig, "2401.00001")
 
-							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-								ui.Text("状态").Style(styleSmall)
-								ui.SelectNamed(statusSig, []string{"unread", "reading", "done"}, readingStatusLabel).Label("阅读状态")
-								ui.Text("评分").Style(styleSmall)
-								ui.Select(ratingSig, []string{"0", "1", "2", "3", "4", "5"}).Label("论文评分")
+							ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
+									ui.Text("状态").Style(s.Of(styleSmall, s.NoWrap(true)))
+									ui.SelectNamed(statusSig, []string{"unread", "reading", "done"}, readingStatusLabel).Label("阅读状态").Style(s.Width(s.Fill))
+								})
+								ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() {
+									ui.Text("评分").Style(s.Of(styleSmall, s.NoWrap(true)))
+									ui.Select(ratingSig, []string{"0", "1", "2", "3", "4", "5"}).Label("论文评分").Style(s.Width(s.Fill))
+								})
 							})
 
 							labeledField("备注", remarkSig, "个人备注")

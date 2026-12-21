@@ -142,11 +142,11 @@ func renderReaderHost(app *AppStore) {
 func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 	c := ui.Current()
 	leftOpen := ui.NewSignal(true)
-	leftWidth := ui.NewSignal[float32](270)
+	leftWidth := ui.NewSignal[float32](220)
 	leftTab := ui.NewSignal(0) // 0=目录, 1=批注, 2=搜索
 
 	rightOpen := ui.NewSignal(true)
-	rightWidth := ui.NewSignal[float32](340)
+	rightWidth := ui.NewSignal[float32](310)
 
 	initialLoc := DecodePDFLocation(doc.Progress)
 	if pp := app.PendingPage.Peek(); pp > 0 {
@@ -361,24 +361,24 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 	})
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// Reading toolbar.
-		ui.Row().Style(styleToolbar).Children(func() {
+		// Reading toolbar (compact, single-line, zero clipping even at 1000px width).
+		ui.Row().Style(s.Of(styleToolbar, s.Gap(6))).Children(func() {
 			ui.Button(func() string {
 				if leftOpen.Get() {
-					return "隐藏目录"
+					return "目录"
 				}
-				return "目录 / 批注"
-			}).OnClick(func() { leftOpen.Update(func(v bool) bool { return !v }) })
+				return "显示目录"
+			}).Label("切换目录面板").Style(s.Shrink(0)).OnClick(func() { leftOpen.Update(func(v bool) bool { return !v }) })
 
 			ui.Divider()
 
-			ui.Button("上一页").Label("工具栏上一页").OnClick(func() {
+			ui.Button("‹").Label("工具栏上一页").Style(s.Shrink(0)).OnClick(func() {
 				if ctrl != nil {
 					_ = ctrl.Previous()
 				}
 			})
-			ui.Textf("%d / %d", currentPage, pageCount).Style(styleMuted)
-			ui.Button("下一页").Label("工具栏下一页").OnClick(func() {
+			ui.Textf("%d / %d", currentPage, pageCount).Style(s.Of(styleMuted, s.NoWrap(true), s.Shrink(0), s.Padding(0, 2, 0, 2)))
+			ui.Button("›").Label("工具栏下一页").Style(s.Shrink(0)).OnClick(func() {
 				if ctrl != nil {
 					_ = ctrl.Next()
 				}
@@ -386,33 +386,32 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 
 			ui.Divider()
 
-			ui.Button("−").Label("缩小阅读视图").OnClick(func() {
+			ui.Button("−").Label("缩小阅读视图").Style(s.Shrink(0)).OnClick(func() {
 				if ctrl != nil {
 					next := max(0.5, ctrl.CurrentZoom()-0.15)
 					ctrl.SetZoom(next, false)
 				}
 			})
-			ui.Text(func() string {
+			ui.Button(func() string {
 				if fitWidth.Get() {
 					return "适宽"
 				}
 				return fmt.Sprintf("%d%%", zoomPct.Get())
-			}).Style(styleMuted)
-			ui.Button("+").Label("放大阅读视图").OnClick(func() {
+			}).Label("适应页面宽度").Style(s.Shrink(0)).OnClick(func() {
+				if ctrl != nil {
+					ctrl.SetZoom(1.0, true)
+				}
+			})
+			ui.Button("+").Label("放大阅读视图").Style(s.Shrink(0)).OnClick(func() {
 				if ctrl != nil {
 					next := min(3.0, ctrl.CurrentZoom()+0.15)
 					ctrl.SetZoom(next, false)
 				}
 			})
-			ui.Button("适宽").OnClick(func() {
-				if ctrl != nil {
-					ctrl.SetZoom(1.0, true)
-				}
-			})
 
 			ui.Spacer()
 
-			ui.SearchField(docSearchQuery).Placeholder("文档内搜索…").OnSubmit(func() {
+			ui.SearchField(docSearchQuery).Placeholder("文内搜索…").OnSubmit(func() {
 				if ctrl == nil {
 					return
 				}
@@ -424,7 +423,7 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 				docSearchHits.Set(hits)
 				leftOpen.Set(true)
 				leftTab.Set(2)
-			}).Label("文档内搜索").Style(s.Width(170))
+			}).Label("文档内搜索").Style(s.Width(136), s.Shrink(0))
 
 			ui.SelectNamed(readerTheme, []string{"light", "sepia", "dark"}, func(v string) string {
 				switch v {
@@ -435,7 +434,7 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 				default:
 					return "浅色"
 				}
-			}).Label("阅读器主题")
+			}).Label("阅读器主题").Style(s.Width(76), s.Shrink(0))
 			ui.Watch(readerTheme.Get, func(mode, _ string) {
 				if ctrl != nil {
 					ctrl.SetTheme(pdfslot.ThemeConfig{Mode: mode, DarkContrast: "soft", DarkImageMode: "preserve"})
@@ -446,15 +445,15 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 				st := assistance.Get()
 				if st.IsActive() {
 					if st.TranslationsTotal > 0 {
-						return fmt.Sprintf("暂停翻译 (%d/%d)", st.TranslationsDone, st.TranslationsTotal)
+						return fmt.Sprintf("暂停 (%d/%d)", st.TranslationsDone, st.TranslationsTotal)
 					}
 					return "暂停翻译"
 				}
 				if st.Status == "paused" {
 					return "继续翻译"
 				}
-				return "开始翻译"
-			}).OnClick(func() {
+				return "翻译"
+			}).Label("双语翻译").Style(s.Shrink(0)).OnClick(func() {
 				cur := assistance.Peek()
 				action := "start"
 				if cur.IsActive() {
@@ -482,19 +481,19 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 				}(action)
 			})
 
-			ui.Button("重解析").OnClick(func() { reparseDocumentAsync(app, doc.ID) })
+			ui.Button("重解析").Style(s.Shrink(0)).OnClick(func() { reparseDocumentAsync(app, doc.ID) })
 
-			ui.Button("导出…").OnClick(func() {
+			ui.Button("导出").Label("导出…").Style(s.Shrink(0)).OnClick(func() {
 				app.DialogDocID.Set(doc.ID)
 				app.ActiveDialog.Set("export-doc")
 			})
 
 			ui.Button(func() string {
 				if rightOpen.Get() {
-					return "隐藏笔记"
+					return "笔记"
 				}
-				return "笔记"
-			}).OnClick(func() { rightOpen.Update(func(v bool) bool { return !v }) })
+				return "显示笔记"
+			}).Label("切换笔记面板").Style(s.Shrink(0)).OnClick(func() { rightOpen.Update(func(v bool) bool { return !v }) })
 		})
 
 		// Active PDF selection bar (appears when PDF reader reports a selection).
