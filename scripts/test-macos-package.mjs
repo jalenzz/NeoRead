@@ -24,7 +24,7 @@ assert(!existsSync(join(processor, "dist")), "打包后仍保留重复的 proces
 assert(existsSync(join(processor, "models")), "打包后缺少版面模型");
 assert(existsSync(join(processor, "pdfium")), "打包后缺少 PDFium");
 assert(existsSync(join(resources, "bin/node")), "打包后缺少内置 Node");
-assert(!existsSync(join(resources, "web")), "阅读器页面应嵌入可执行文件，不应留在资源目录");
+assert(!existsSync(join(resources, "web")), "纯原生 macOS 应用不应在资源目录包含 web 页面");
 assert(!existsSync(join(resources, "bin/neoread-server")), "不应再打包独立的 neoread-server");
 assert(existsSync(join(resources, "bin/neoread")), "打包后缺少 neoread 命令行");
 
@@ -45,6 +45,10 @@ const smokeFile = join(processor, "smoke.mjs");
 await copyFile(join(root, "scripts/processor-smoke.mjs"), smokeFile);
 const smoke = spawnSync(join(resources, "bin/node"), [smokeFile], {
   cwd: processor,
+  env: {
+    ...process.env,
+    NEOREAD_SMOKE_PDF: join(root, "apps/web/public/samples/reading-notes.pdf"),
+  },
   encoding: "utf8",
   timeout: 120000,
 });
@@ -108,24 +112,24 @@ try {
   await waitFor("packaged library service", () => existsSync(serverInfo), 60000);
   const info = JSON.parse(await readFile(serverInfo, "utf8"));
   const pdf = await upload(info.url, info.token, "reading-notes.pdf", "papers");
-  const epub = await upload(info.url, info.token, "the-art-of-reading.epub", "books");
+  const bookPdf = await upload(info.url, info.token, "reading-notes.pdf", "books");
   const pdfText = await waitFor("PDF text", async () => {
     const text = await api(info.url, info.token, "GET", `/api/documents/${pdf.id}/text`);
     return text.parsed && text.blocks?.length ? text : null;
   }, 60000);
-  const epubText = await waitFor("EPUB text", async () => {
-    const text = await api(info.url, info.token, "GET", `/api/documents/${epub.id}/text`);
+  const bookPdfText = await waitFor("Book PDF text", async () => {
+    const text = await api(info.url, info.token, "GET", `/api/documents/${bookPdf.id}/text`);
     return text.parsed && text.blocks?.length ? text : null;
-  }, 30000);
+  }, 60000);
   const pdfSample = pdfText.blocks.map((block) => block.text).join(" ");
-  const epubSample = epubText.blocks.map((block) => block.text).join(" ");
-  assert(pdfSample.trim(), "打包应用 PDF 没有可读文本");
-  assert(epubSample.includes("从问题开始") || epubSample.trim(), "打包应用 EPUB 没有可读章节");
+  const bookSample = bookPdfText.blocks.map((block) => block.text).join(" ");
+  assert(pdfSample.trim(), "打包应用论文 PDF 没有可读文本");
+  assert(bookSample.trim(), "打包应用书籍 PDF 没有可读文本");
   console.log(
     JSON.stringify(
       {
-        pdf: { id: pdf.id, blocks: pdfText.blocks.length, text: pdfSample.slice(0, 80) },
-        epub: { id: epub.id, blocks: epubText.blocks.length, text: epubSample.slice(0, 80) },
+        paperPdf: { id: pdf.id, blocks: pdfText.blocks.length, text: pdfSample.slice(0, 80) },
+        bookPdf: { id: bookPdf.id, blocks: bookPdfText.blocks.length, text: bookSample.slice(0, 80) },
       },
       null,
       2,

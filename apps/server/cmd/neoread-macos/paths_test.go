@@ -33,8 +33,8 @@ func TestAcceptedImport(t *testing.T) {
 	if !acceptedImport("Paper.PDF", "papers") || acceptedImport("book.epub", "papers") {
 		t.Fatal("papers should accept only pdf")
 	}
-	if !acceptedImport("book.epub", "books") || !acceptedImport("notes.pdf", "books") {
-		t.Fatal("books should accept epub and pdf")
+	if acceptedImport("book.epub", "books") || !acceptedImport("notes.pdf", "books") {
+		t.Fatal("books should accept only pdf (epub is dropped)")
 	}
 }
 
@@ -77,6 +77,14 @@ func TestDevIsolationSeparatesUserDataDirectory(t *testing.T) {
 	}
 	if devUserData != "/Users/test/Library/Application Support/NeoRead Dev" {
 		t.Fatalf("devUserData = %s", devUserData)
+	}
+	_, betaDevUserData := isolatedUserData("/Users/test/Library/Application Support/NeoRead Beta", false, func(string) string { return "" })
+	if betaDevUserData != "/Users/test/Library/Application Support/NeoRead Beta Dev" {
+		t.Fatalf("betaDevUserData = %s", betaDevUserData)
+	}
+	_, alreadyDevUserData := isolatedUserData("/Users/test/Library/Application Support/NeoRead Beta Dev", false, func(string) string { return "" })
+	if alreadyDevUserData != "/Users/test/Library/Application Support/NeoRead Beta Dev" {
+		t.Fatalf("alreadyDevUserData = %s", alreadyDevUserData)
 	}
 	_, prodUserData := isolatedUserData("/Users/test/Library/Application Support/NeoRead", true, func(string) string { return "" })
 	if prodUserData != "/Users/test/Library/Application Support/NeoRead" {

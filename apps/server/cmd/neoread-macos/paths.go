@@ -56,6 +56,13 @@ func isolatedUserData(defaultUserData string, packaged bool, getenv func(string)
 	appData = filepath.Dir(defaultUserData)
 	iso := devIsolation(packaged, getenv)
 	if iso.userDataDirectory != "" {
+		base := strings.TrimSpace(filepath.Base(defaultUserData))
+		if base != "" && base != "." && base != string(filepath.Separator) {
+			if strings.HasSuffix(base, " Dev") {
+				return appData, filepath.Join(appData, base)
+			}
+			return appData, filepath.Join(appData, base+" Dev")
+		}
 		return appData, filepath.Join(appData, iso.userDataDirectory)
 	}
 	return appData, defaultUserData
