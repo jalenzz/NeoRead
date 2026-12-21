@@ -42,6 +42,8 @@ func renderActiveDialogs(app *AppStore) {
 			renderExportDocumentDialog(app, panel)
 		case "usage":
 			renderProcessingUsageDialog(app, panel)
+		case "figure-preview":
+			renderFigurePreviewDialog(app, panel)
 		default:
 			panel.Label(kind)
 			ui.Column().Style(s.Gap(10)).Children(func() {
@@ -49,6 +51,65 @@ func renderActiveDialogs(app *AppStore) {
 				ui.Button("关闭").OnClick(func() { app.ActiveDialog.Set("") })
 			})
 		}
+	})
+}
+
+func renderFigurePreviewDialog(app *AppStore, panel ui.Element) {
+	fig := app.FigurePreview.Peek()
+	title := strings.TrimSpace(fig.Title)
+	if title == "" {
+		title = "原图预览"
+	}
+	panel.Label(title).Style(s.Width(760), s.MaxWidth(920))
+
+	var bmp *ui.Bitmap
+	if len(fig.ImageBytes) > 0 {
+		if decoded, err := ui.DecodeBitmap(fig.ImageBytes); err == nil && decoded != nil {
+			bmp = decoded
+		}
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+			ui.Text(title).Style(styleTitle)
+			if fig.Page > 0 {
+				ui.Badge(fmt.Sprintf("第 %d 页", fig.Page))
+			}
+		})
+
+		ui.Box().Style(s.Width(s.Fill), s.Height(460), s.Radius(8), s.BorderWidth(1), s.BorderColor(colorBorder), s.Background(colorSurface), s.Padding(8)).Children(func() {
+			if bmp != nil {
+				ui.Image(bmp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+			} else {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text("无法解码矢量图像预览").Style(styleMuted)
+				})
+			}
+		})
+
+		if strings.TrimSpace(fig.Caption) != "" {
+			ui.Text(fig.Caption).Style(styleBody)
+		}
+
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
+			if len(fig.ImageBytes) > 0 && app.Host != nil {
+				ui.Button("另存为 PNG…").OnClick(func() {
+					raw := append([]byte(nil), fig.ImageBytes...)
+					go func() {
+						outPath, err := app.Host.SaveFileDialog("figure.png", "png")
+						if err != nil || outPath == "" {
+							return
+						}
+						if wErr := os.WriteFile(outPath, raw, 0644); wErr != nil {
+							app.Notify(wErr.Error(), true)
+							return
+						}
+						app.Notify("图片已保存", false)
+					}()
+				})
+			}
+			ui.PrimaryButton("关闭").OnClick(func() { app.ActiveDialog.Set("") })
+		})
 	})
 }
 

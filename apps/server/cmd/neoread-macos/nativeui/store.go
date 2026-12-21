@@ -217,6 +217,7 @@ type AppStore struct {
 	ActiveDialog    *ui.Signal[string]
 	DialogDocID     *ui.Signal[string]
 	DialogBoardID   *ui.Signal[string]
+	FigurePreview   *ui.Signal[FigurePreviewState]
 	StatusBanner    *ui.Signal[string]
 
 	// Post callback for safely marshalling background goroutine updates to the UI thread
@@ -291,6 +292,7 @@ func NewAppStore(client *nativeclient.Client, host DesktopHost, slot pdfslot.Pro
 		ActiveDialog:    ui.NewSignal(""),
 		DialogDocID:     ui.NewSignal(""),
 		DialogBoardID:   ui.NewSignal(""),
+		FigurePreview:   ui.NewSignalFunc(FigurePreviewState{}, nil),
 		StatusBanner:    ui.NewSignal(""),
 
 		dirtyNotes:  map[string]string{},
@@ -681,6 +683,61 @@ func EncodePDFLocation(loc pdfslot.Location) json.RawMessage {
 }
 
 // DecodePDFLocation decodes NeoRead's persisted PDF Location JSON into pdfslot.Location.
+// FigurePreviewState carries a vector-rendered figure crop for the native preview dialog.
+type FigurePreviewState struct {
+	Title      string
+	Caption    string
+	Page       int
+	ImageBytes []byte
+}
+
+// DecodeAnnotationCard decodes NeoRead's annotation card JSON ({w, h, page: {x, y}})
+// into pdfslot.AnnotationCard.
+func DecodeAnnotationCard(raw json.RawMessage) pdfslot.AnnotationCard {
+	if len(raw) == 0 {
+		return pdfslot.AnnotationCard{}
+	}
+	var parsed struct {
+		W    *float64 `json:"w"`
+		H    *float64 `json:"h"`
+		Page *struct {
+			X *float64 `json:"x"`
+			Y *float64 `json:"y"`
+		} `json:"page"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return pdfslot.AnnotationCard{}
+	}
+	var out pdfslot.AnnotationCard
+	if parsed.Page != nil && parsed.Page.X != nil && parsed.Page.Y != nil {
+		out.HasPageOffset = true
+		out.PageX = *parsed.Page.X
+		out.PageY = *parsed.Page.Y
+	}
+	if parsed.W != nil && parsed.H != nil && *parsed.W > 0 && *parsed.H > 0 {
+		out.Width = *parsed.W
+		out.Height = *parsed.H
+	}
+	return out
+}
+
+// EncodeAnnotationCard converts pdfslot.AnnotationCard into the strict schema
+// expected by PATCH /api/documents/{id}/annotations/{annId} (parseAnnotationCard).
+func EncodeAnnotationCard(card pdfslot.AnnotationCard) map[string]any {
+	out := map[string]any{}
+	if card.HasPageOffset {
+		out["page"] = map[string]any{
+			"x": card.PageX,
+			"y": card.PageY,
+		}
+	}
+	if card.Width > 0 && card.Height > 0 {
+		out["w"] = card.Width
+		out["h"] = card.Height
+	}
+	return out
+}
+
 func DecodePDFLocation(raw json.RawMessage) pdfslot.Location {
 	var parsed struct {
 		Page  int            `json:"page"`
