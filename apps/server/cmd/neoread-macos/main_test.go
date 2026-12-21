@@ -4,9 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,60 +24,19 @@ func testLocalServer(t *testing.T) *localServer {
 	return local
 }
 
-func TestPreloadScriptCarriesNoSession(t *testing.T) {
-	script, err := preloadScript(startupAppearance{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(script, "neoreadHost") || strings.Contains(script, "token") {
-		t.Fatal("pages must not receive the session token")
-	}
-}
-
-func TestRendererFilesRequiresIndexHTML(t *testing.T) {
-	dir := t.TempDir()
-	if _, err := rendererFiles(dir, false); err == nil {
-		t.Fatal("expected error when index.html is missing")
-	}
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rendererFiles(dir, false); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRendererHandlerPinsModuleTypes(t *testing.T) {
-	dir := t.TempDir()
-	for name, body := range map[string]string{"index.html": "<!doctype html>", "pdf.worker.mjs": "export {}", "x.wasm": "\x00asm"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
+func TestMainAndCitationWindowsUsePureNativeUI(t *testing.T) {
+	for _, file := range []string{"main.go", "citation.go", "startup.go"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
 		}
-	}
-	h := rendererHandler(os.DirFS(dir))
-	for path, want := range map[string]string{"/pdf.worker.mjs": "text/javascript; charset=utf-8", "/x.wasm": "application/wasm", "/library": "text/html; charset=utf-8"} {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest("GET", "mygo://localhost"+path, nil))
-		if got := w.Header().Get("Content-Type"); got != want {
-			t.Fatalf("%s: %q", path, got)
+		src := string(raw)
+		if strings.Contains(src, "mygo.PageOptions") || strings.Contains(src, "PreloadScript") || strings.Contains(src, "mygo://") {
+			t.Fatalf("%s must not host a WKWebView page", file)
 		}
-	}
-}
-
-func TestPageHostRefusesPagesOutsideTheAppWindows(t *testing.T) {
-	host := &pageHost{windows: nil}
-	host.setAssets(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "renderer") }))
-	w := httptest.NewRecorder()
-	host.ServeHTTP(w, httptest.NewRequest("GET", "mygo://localhost/", nil))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("a request without a calling window must be refused: %d", w.Code)
-	}
-	local := testLocalServer(t)
-	host.attach(local)
-	w = httptest.NewRecorder()
-	host.ServeHTTP(w, httptest.NewRequest("GET", "mygo://localhost/api/documents", nil))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("API requests without a calling window must be refused: %d", w.Code)
+		if !strings.Contains(src, "Content:") || !strings.Contains(src, "ui.View(") {
+			t.Fatalf("%s must mount a pure MyGo native ui.View", file)
+		}
 	}
 }
 

@@ -45,10 +45,10 @@ run(process.execPath, [
 await mkdir(join(staging, "agent/dist"), { recursive: true });
 await cp(join(root, "apps/agent/dist/main.mjs"), join(staging, "agent/dist/main.mjs"));
 
-// The renderer is embedded in the executable from the package's web/ directory.
+// Pure MyGo native macOS app does not embed web assets; keep web/.gitkeep clean.
 const embedded = join(macos, "web");
 await rm(embedded, { recursive: true, force: true });
-await cp(join(root, "apps/web/dist"), embedded, { recursive: true });
+await mkdir(embedded, { recursive: true });
 await writeFile(join(embedded, ".gitkeep"), "");
 await cp(join(root, "apps/cite-plugins/wps"), join(staging, "cite-plugins/wps"), {
   recursive: true,

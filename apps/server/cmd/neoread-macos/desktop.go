@@ -148,10 +148,7 @@ func (d *Desktop) ImportFiles(ctx context.Context, library, folder string) ([]la
 	if server == nil {
 		return nil, fmt.Errorf("本地服务未就绪")
 	}
-	filters := []mygo.FileFilter{{Name: "EPUB / PDF", Extensions: []string{"epub", "pdf"}}}
-	if library == "papers" {
-		filters = []mygo.FileFilter{{Name: "PDF", Extensions: []string{"pdf"}}}
-	}
+	filters := []mygo.FileFilter{{Name: "PDF", Extensions: []string{"pdf"}}}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:   window,
 		Multiple: true,

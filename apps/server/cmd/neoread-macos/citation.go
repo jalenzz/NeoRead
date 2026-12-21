@@ -15,6 +15,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"neoread.local/server/cmd/neoread-macos/nativeclient"
+	"neoread.local/server/cmd/neoread-macos/nativeui"
 )
 
 type citeEvent struct {
@@ -131,8 +134,12 @@ func (s *citationService) onEvent(event citeEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if event.Type == "focus" {
-		if s.current != nil && s.current.ready && s.current.window != nil {
-			_ = citationEvent.Emit(s.current.window, event)
+		if s.current != nil && s.current.window != nil {
+			win := s.current.window
+			go func() {
+				win.Show()
+				win.Focus()
+			}()
 		}
 		return
 	}
@@ -164,17 +171,36 @@ func (s *citationService) onEvent(event citeEvent) {
 }
 
 func (s *citationService) open(session *citationSession) {
-	preload, err := preloadScript(startupAppearance{})
-	if err != nil {
-		s.fail(session, "citation.window_failed")
-		return
-	}
-	win := mygo.NewWindow(mygo.WindowOptions{
+	client := nativeclient.New(s.server.url, s.server.token, s.server.client)
+	var win *mygo.Window
+	panelState := nativeui.NewCitationPanelState(
+		nativeui.CitationCommand{
+			Transaction: session.command.Transaction,
+			Command:     session.command.Command,
+			DocumentID:  session.command.DocumentID,
+			Client:      session.command.Client,
+		},
+		client,
+		func(ctx context.Context, op map[string]any) (json.RawMessage, error) {
+			return client.CiteOp(ctx, session.command.Transaction, op)
+		},
+		func(errText string) {
+			go func() {
+				if errText != "" {
+					slog.Warn("native.cite.failed", "command", session.command.Command, "client", session.command.Client)
+				} else {
+					slog.Info("native.cite.finish", "command", session.command.Command, "client", session.command.Client)
+				}
+				_ = s.complete(win, session.command.Transaction, errText)
+			}()
+		},
+	)
+
+	win = mygo.NewWindow(mygo.WindowOptions{
 		Title:             "引注",
-		URL:               pageOrigin + "/?citationWindow=1",
-		Width:             740,
-		Height:            740,
-		Hidden:            true,
+		Width:             680,
+		Height:            560,
+		Hidden:            false,
 		Frameless:         true,
 		Transparent:       true,
 		BackgroundColor:   "#00000000",
@@ -185,29 +211,29 @@ func (s *citationService) open(session *citationSession) {
 		Panel:             true,
 		AlwaysOnTop:       true,
 		SkipTaskbar:       true,
-		Page: mygo.PageOptions{
-			PreloadScript:        preload,
-			BackgroundThrottling: mygo.ThrottlingOff,
-		},
+		Content:           ui.View(nativeui.CitationPanelView(panelState)),
 	})
-	pages.allow(win)
 	win.SetVisibleOnAllWorkspaces(true)
-	win.Page().SetPermissionHandler(func(mygo.PermissionRequest) bool { return false })
-	win.Page().SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
-	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) { e.PreventDefault() })
 	win.OnClosed(func() {
-		pages.forget(win)
 		s.fail(session, "citation.window_closed")
 	})
 	s.mu.Lock()
 	active := s.current == session
 	if active {
 		session.window = win
+		session.ready = true
+		if session.timer != nil {
+			session.timer.Stop()
+		}
 	}
 	s.mu.Unlock()
 	if !active {
 		win.Destroy()
+		return
 	}
+	_ = s.setSize(win, 680, 560)
+	win.Show()
+	win.Focus()
 }
 
 func (s *citationService) ready(window *mygo.Window) {

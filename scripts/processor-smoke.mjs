@@ -26,9 +26,10 @@ assert.equal(
 );
 const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
 const base = dirname(fileURLToPath(import.meta.url));
+const samplePdf = process.env.NEOREAD_SMOKE_PDF || join(base, "../web/samples/reading-notes.pdf");
 const task = getDocument({
   data: new Uint8Array(
-    await readFile(join(base, "../web/samples/reading-notes.pdf")),
+    await readFile(samplePdf),
   ),
   standardFontDataUrl: join(pdfjsRoot, "standard_fonts") + "/",
   cMapUrl: join(pdfjsRoot, "cmaps") + "/",
@@ -109,7 +110,7 @@ Socket.prototype.connect = denyNetwork;
       pathToFileURL(guard).href,
       join(base, "main.mjs"),
       "--input",
-      join(base, "../web/samples/reading-notes.pdf"),
+      samplePdf,
       "--output",
       output,
     ],
@@ -142,7 +143,7 @@ Socket.prototype.connect = denyNetwork;
       pathToFileURL(guard).href,
       join(base, "corpus.mjs"),
       "--input",
-      join(base, "../web/samples/reading-notes.pdf"),
+      samplePdf,
       "--output",
       join(temporary, "corpus.json"),
       "--pages",
@@ -178,7 +179,7 @@ Socket.prototype.connect = denyNetwork;
       pathToFileURL(guard).href,
       join(base, "render-pages.mjs"),
       "--input",
-      join(base, "../web/samples/reading-notes.pdf"),
+      samplePdf,
       "--output",
       pageImages,
       "--pages",

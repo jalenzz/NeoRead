@@ -17,10 +17,6 @@ run(process.execPath, [fileURLToPath(new URL("./prepare-assets.mjs", import.meta
 run(process.execPath, [pnpm, "--filter", "@neoread/processor", "build"]);
 run(process.execPath, [pnpm, "--filter", "@neoread/agent", "build"]);
 run(process.execPath, [fileURLToPath(new URL("./build-server.mjs", import.meta.url))]);
-run(process.execPath, [pnpm, "--filter", "@neoread/web", "build"], root, {
-  ...process.env,
-  NODE_OPTIONS: [process.env.NODE_OPTIONS, "--max-old-space-size=8192"].filter(Boolean).join(" "),
-});
 run(process.execPath, [fileURLToPath(new URL("./stage-macos.mjs", import.meta.url))]);
 run("go", ["tool", "mygo", "build"], join(root, "apps/server/cmd/neoread-macos"), {
   ...process.env,

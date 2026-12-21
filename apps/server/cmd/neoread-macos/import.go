@@ -24,10 +24,8 @@ type openedFiles struct {
 }
 
 func acceptedImport(path, library string) bool {
-	if library == "papers" {
-		return pdfFile.MatchString(path)
-	}
-	return documentFile.MatchString(path)
+	_ = library
+	return pdfFile.MatchString(path)
 }
 
 func libraryForOpen(path string) string {

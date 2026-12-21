@@ -351,26 +351,6 @@ func TestMoveLibraryFailureNotifiesAndDoesNotSaveNewLocation(t *testing.T) {
 	}
 }
 
-func TestAllowPagePermissionRestrictsToLocalFontsOnAppOrigin(t *testing.T) {
-	origin := "http://127.0.0.1:4321"
-	if !allowPagePermission(mygo.PermissionRequest{Origin: origin, Permissions: []mygo.Permission{"local-fonts"}}, origin) {
-		t.Fatal("expected own origin local-fonts to be allowed")
-	}
-	for _, tc := range []mygo.PermissionRequest{
-		{Origin: origin, Permissions: []mygo.Permission{mygo.PermissionCamera}},
-		{Origin: origin, Permissions: []mygo.Permission{mygo.PermissionMicrophone}},
-		{Origin: origin, Permissions: []mygo.Permission{mygo.PermissionGeolocation}},
-		{Origin: origin, Permissions: []mygo.Permission{mygo.PermissionNotifications}},
-		{Origin: origin, Permissions: []mygo.Permission{"local-fonts", mygo.PermissionCamera}},
-		{Origin: origin, Permissions: nil},
-		{Origin: "https://evil.example", Permissions: []mygo.Permission{"local-fonts"}},
-	} {
-		if allowPagePermission(tc, origin) {
-			t.Fatalf("expected permission request %+v to be denied", tc)
-		}
-	}
-}
-
 func TestQueueOpenedReopensWindowWhenClosed(t *testing.T) {
 	d := newDesktop()
 	opened := make(chan struct{}, 1)

@@ -10,7 +10,11 @@ coverage/
 AGENTS.local.md
 apps/web/public/pdf-assets/
 
+apps/server/.mygo/
 apps/server/cmd/neoread-macos/.mygo/
+apps/server/cmd/neoread-macos/modules/*/swift/.build/
+apps/server/cmd/neoread-macos/modules/*/swift/.swiftpm/
+apps/server/cmd/neoread-macos/modules/*/lib/
 apps/server/cmd/neoread-macos/build/
 apps/server/cmd/neoread-macos/dist/
 apps/server/cmd/neoread-macos/resources/darwin-arm64/
