@@ -249,6 +249,18 @@ func TestReaderHostRichCapabilitiesCardPersistenceBlocksAndBackNav(t *testing.T)
 		t.Fatalf("expected controller back on page 2, got %d", ctrl.Location().Page)
 	}
 
+	// 4. Emit annotation hover -> shows non-intrusive hover preview bar without stealing sidebar tab, and clears on leave.
+	ph.EmitAnnotationHover([]string{savedAnn.ID})
+	tt.Frame()
+	if !tt.HasText("批注悬停") || !tt.HasText("Initial note") {
+		t.Fatalf("expected annotation hover preview bar, got %q", tt.Texts())
+	}
+	ph.EmitAnnotationHover(nil)
+	tt.Frame()
+	if tt.HasText("批注悬停") {
+		t.Fatalf("expected annotation hover preview bar to clear on leave, got %q", tt.Texts())
+	}
+
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Fatalf("untracked signal reads: %v", u)
 	}

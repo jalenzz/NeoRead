@@ -42,6 +42,7 @@ type fakeReaderView struct {
 	onZoom        func(float64, bool, string)
 	onSelection   func(pdfkit.Selection)
 	onAnnClick    func(pdfkit.AnnotationTarget)
+	onAnnHover    func(pdfkit.AnnotationTarget)
 	onExternal    func(string)
 	onCardChanged func(string, pdfkit.AnnotationCard)
 	onBlockAction func(string, string)
@@ -156,7 +157,8 @@ func (f *fakeReaderView) OnAnnotationClick(fn func(pdfkit.AnnotationTarget)) io.
 	f.onAnnClick = fn
 	return noopCloser{}
 }
-func (f *fakeReaderView) OnAnnotationHover(func(pdfkit.AnnotationTarget)) io.Closer {
+func (f *fakeReaderView) OnAnnotationHover(fn func(pdfkit.AnnotationTarget)) io.Closer {
+	f.onAnnHover = fn
 	return noopCloser{}
 }
 func (f *fakeReaderView) OnAnnotationCardChanged(fn func(string, pdfkit.AnnotationCard)) io.Closer {
@@ -284,6 +286,17 @@ func TestPDFKitProviderMountAndFullDelegation(t *testing.T) {
 	fake.onAnnClick(pdfkit.AnnotationTarget{Active: true, IDs: []string{"a1"}})
 	if len(gotClicked) != 1 || gotClicked[0] != "a1" {
 		t.Fatalf("OnAnnotationClick mismatch: %+v", gotClicked)
+	}
+
+	var gotHovered []string
+	rich.OnAnnotationHover(func(ids []string) { gotHovered = ids })
+	fake.onAnnHover(pdfkit.AnnotationTarget{Active: true, IDs: []string{"a1"}})
+	if len(gotHovered) != 1 || gotHovered[0] != "a1" {
+		t.Fatalf("OnAnnotationHover active mismatch: %+v", gotHovered)
+	}
+	fake.onAnnHover(pdfkit.AnnotationTarget{Active: false})
+	if len(gotHovered) != 0 {
+		t.Fatalf("OnAnnotationHover clear mismatch: %+v", gotHovered)
 	}
 
 	var gotOrigin Location

@@ -168,6 +168,7 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 	tocItems := ui.NewSignalFunc([]pdfslot.TOCItem{}, nil)
 	annotations := ui.NewSignalFunc([]neoread.Annotation{}, nil)
 	activeAnnID := ui.NewSignal("")
+	hoveredAnnID := ui.NewSignal("")
 	annKindFilter := ui.NewSignal("") // "" | highlight | note | question | bookmark
 	annSearch := ui.NewSignal("")
 	docSearchQuery := ui.NewSignal("")
@@ -658,9 +659,52 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 			})
 		})
 
+		// Non-intrusive annotation hover preview bar (shown on PDF annotation hover without stealing sidebar tab focus).
+		hoveredAnnMemo := ui.NewMemoFunc(func() *neoread.Annotation {
+			id := hoveredAnnID.Get()
+			if id == "" {
+				return nil
+			}
+			for _, a := range annotations.Get() {
+				if a.ID == id {
+					cp := a
+					return &cp
+				}
+			}
+			return nil
+		}, nil)
+		ui.Show(func() bool {
+			return !selectionSig.Get().Active && hoveredAnnMemo.Get() != nil
+		}, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Padding(5, 12, 5, 12), s.Gap(8), s.Align(s.Center), s.Background(colorSurface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colorBorder)).Children(func() {
+				ui.Text(func() string {
+					ann := hoveredAnnMemo.Get()
+					if ann == nil {
+						return ""
+					}
+					loc := DecodePDFLocation(ann.Location)
+					summary := strings.TrimSpace(ann.Note)
+					if summary == "" {
+						summary = strings.TrimSpace(ann.Quote)
+					}
+					if len([]rune(summary)) > 72 {
+						summary = string([]rune(summary)[:72]) + "…"
+					}
+					return fmt.Sprintf("批注悬停 (%s · p.%d): %s", annotationKindLabel(ann.Kind), loc.Page, summary)
+				}).Style(s.FontSize(12), s.TextColor(colorInkSecondary), s.Grow(1))
+				ui.Button("定位到批注").OnClick(func() {
+					if ann := hoveredAnnMemo.Peek(); ann != nil {
+						activeAnnID.Set(ann.ID)
+						leftOpen.Set(true)
+						leftTab.Set(1)
+					}
+				})
+			})
+		})
+
 		// Three-pane split: Left (TOC / Annotations / Search) | Center (PDF Slot) | Right (Note Editor).
 		ui.Split(leftWidth, func() {
-			renderReaderLeftPanel(leftTab, tocItems, annotations, activeAnnID, annKindFilter, annSearch, docSearchHits, func(loc pdfslot.Location) {
+			renderReaderLeftPanel(leftTab, tocItems, annotations, activeAnnID, hoveredAnnID, annKindFilter, annSearch, docSearchHits, func(loc pdfslot.Location) {
 				if ctrl != nil {
 					_ = ctrl.GoTo(loc)
 				}
@@ -767,6 +811,17 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 
 					var extraClosers []func()
 					if rich, ok := ctrl.(pdfslot.RichController); ok {
+						annHoverSub := rich.OnAnnotationHover(func(ids []string) {
+							nextID := ""
+							if len(ids) > 0 {
+								nextID = ids[0]
+							}
+							c.Post(func() {
+								if hoveredAnnID.Peek() != nextID {
+									hoveredAnnID.Set(nextID)
+								}
+							})
+						})
 						cardSub := rich.OnAnnotationCardChanged(func(annID string, card pdfslot.AnnotationCard) {
 							payload := EncodeAnnotationCard(card)
 							rawCard, _ := json.Marshal(payload)
@@ -884,6 +939,7 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 							})
 						})
 						extraClosers = append(extraClosers,
+							func() { _ = annHoverSub.Close() },
 							func() { _ = cardSub.Close() },
 							func() { _ = actionSub.Close() },
 							func() { _ = focusSub.Close() },
@@ -925,6 +981,7 @@ func renderReaderLeftPanel(
 	toc *ui.Signal[[]pdfslot.TOCItem],
 	annotations *ui.Signal[[]neoread.Annotation],
 	activeAnnID *ui.Signal[string],
+	hoveredAnnID *ui.Signal[string],
 	kindFilter *ui.Signal[string],
 	annSearch *ui.Signal[string],
 	searchHits *ui.Signal[[]pdfslot.SearchResult],
@@ -1025,6 +1082,9 @@ func renderReaderLeftPanel(
 								ui.Column().Style(s.Dynamic(func() s.Attr {
 									if activeAnnID.Get() == a.ID {
 										return s.Of(styleCard, s.Width(s.Fill), s.Gap(6), s.BorderColor(colorBrand), s.Background(colorBrandSoft))
+									}
+									if hoveredAnnID.Get() == a.ID {
+										return s.Of(styleCard, s.Width(s.Fill), s.Gap(6), s.BorderColor(colorBrand), s.Background(colorSurfaceHover))
 									}
 									return s.Of(styleCard, s.Width(s.Fill), s.Gap(6))
 								})).OnClick(func() {

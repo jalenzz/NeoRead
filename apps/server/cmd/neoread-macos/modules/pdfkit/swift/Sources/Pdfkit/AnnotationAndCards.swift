@@ -319,8 +319,8 @@ enum AnnotationHitTester {
             v.removeFromSuperview()
         }
         let defs: [(String, String)] = isImage
-            ? [("原图", "preview"), ("附图表", "attach"), ("记笔记", "note"), ("复制", "copy")]
-            : [("复制", "copy"), ("解释", "explain"), ("翻译", "translate"), ("记笔记", "note")]
+            ? [("原图", "preview"), ("记笔记", "note"), ("复制", "copy")]
+            : [("复制", "copy"), ("翻译", "translate"), ("记笔记", "note")]
         for (title, action) in defs {
             let btn = ActionButton(title: title, actionID: action) { [weak self] act in
                 guard let self, !self.currentBlockID.isEmpty else { return }

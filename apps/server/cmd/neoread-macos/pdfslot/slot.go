@@ -178,6 +178,7 @@ type RichController interface {
 	FocusBlock(blockID string, layout string) error
 	RenderBlockImage(blockID string, width int) ([]byte, error)
 
+	OnAnnotationHover(fn func(ids []string)) io.Closer
 	OnAnnotationCardChanged(fn func(id string, card AnnotationCard)) io.Closer
 	OnBlockAction(fn func(blockID string, action string)) io.Closer
 	OnBlockFocus(fn func(blockID string)) io.Closer
@@ -244,6 +245,7 @@ func (p PlaceholderProvider) Mount(opts MountOptions) (Controller, error) {
 		zoomSubs:       map[int]func(float64, bool){},
 		selectionSubs:  map[int]func(Selection){},
 		annotationSubs: map[int]func([]string){},
+		annHoverSubs:   map[int]func([]string){},
 		linkSubs:       map[int]func(string){},
 		cardSubs:       map[int]func(string, AnnotationCard){},
 		blockActSubs:   map[int]func(string, string){},
@@ -294,6 +296,7 @@ type PlaceholderController struct {
 	zoomSubs       map[int]func(float64, bool)
 	selectionSubs  map[int]func(Selection)
 	annotationSubs map[int]func([]string)
+	annHoverSubs   map[int]func([]string)
 	linkSubs       map[int]func(string)
 	cardSubs       map[int]func(string, AnnotationCard)
 	blockActSubs   map[int]func(string, string)
@@ -771,6 +774,21 @@ func (c *PlaceholderController) RenderBlockImage(blockID string, _ int) ([]byte,
 	return nil, fmt.Errorf("placeholder reader does not render vector images for %s", blockID)
 }
 
+func (c *PlaceholderController) OnAnnotationHover(fn func(ids []string)) io.Closer {
+	c.mu.Lock()
+	id := c.nextSub
+	c.nextSub++
+	if c.annHoverSubs != nil {
+		c.annHoverSubs[id] = fn
+	}
+	c.mu.Unlock()
+	return subCloser(func() {
+		c.mu.Lock()
+		delete(c.annHoverSubs, id)
+		c.mu.Unlock()
+	})
+}
+
 func (c *PlaceholderController) OnAnnotationCardChanged(fn func(id string, card AnnotationCard)) io.Closer {
 	c.mu.Lock()
 	id := c.nextSub
@@ -829,6 +847,19 @@ func (c *PlaceholderController) OnInternalLink(fn func(origin Location)) io.Clos
 		delete(c.internalSubs, id)
 		c.mu.Unlock()
 	})
+}
+
+// EmitAnnotationHover simulates hovering over or leaving annotations in tests.
+func (c *PlaceholderController) EmitAnnotationHover(ids []string) {
+	c.mu.Lock()
+	subs := make([]func([]string), 0, len(c.annHoverSubs))
+	for _, fn := range c.annHoverSubs {
+		subs = append(subs, fn)
+	}
+	c.mu.Unlock()
+	for _, fn := range subs {
+		fn(append([]string(nil), ids...))
+	}
 }
 
 // EmitCardChanged simulates a native card drag/resize event in tests.

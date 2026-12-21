@@ -344,6 +344,20 @@ func (c *PDFKitController) OnExternalLink(fn func(rawURL string)) io.Closer {
 	return v.OnExternalLink(fn)
 }
 
+func (c *PDFKitController) OnAnnotationHover(fn func(ids []string)) io.Closer {
+	v := c.activeView()
+	if v == nil || fn == nil {
+		return noopCloser{}
+	}
+	return v.OnAnnotationHover(func(target pdfkit.AnnotationTarget) {
+		if target.Active && len(target.IDs) > 0 {
+			fn(append([]string(nil), target.IDs...))
+			return
+		}
+		fn(nil)
+	})
+}
+
 func (c *PDFKitController) OnAnnotationCardChanged(fn func(id string, card AnnotationCard)) io.Closer {
 	v := c.activeView()
 	if v == nil || fn == nil {
