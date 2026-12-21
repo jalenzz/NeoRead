@@ -625,7 +625,7 @@ func (s *appState) openMainWindow() error {
 	if server != nil && !recovery {
 		client = nativeclient.New(server.url, server.token, server.client)
 	}
-	store := nativeui.NewAppStore(client, newNativeHost(s), pdfslot.PlaceholderProvider{DefaultPages: 12}, recovery)
+	store := nativeui.NewAppStore(client, newNativeHost(s), pdfslot.PDFKitProvider{}, recovery)
 	if appearance.Appearance != "" {
 		store.Appearance.Set(appearance.Appearance)
 	}

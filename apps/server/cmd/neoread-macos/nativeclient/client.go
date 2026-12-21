@@ -510,6 +510,18 @@ func (c *Client) UpdateAnnotation(ctx context.Context, docID, annID string, patc
 	return out, err
 }
 
+// UpdateAnnotationCard persists a pinned note card's position/size onto an annotation.
+func (c *Client) UpdateAnnotationCard(ctx context.Context, docID, annID string, card map[string]any) (neoread.Annotation, error) {
+	return c.UpdateAnnotation(ctx, docID, annID, map[string]any{"card": card})
+}
+
+// ListBlocks returns parsed PDF layout blocks (including figure bounds and OCR lines).
+func (c *Client) ListBlocks(ctx context.Context, docID string) ([]neoread.PDFBlock, error) {
+	var blocks []neoread.PDFBlock
+	err := c.doJSON(ctx, http.MethodGet, "/api/documents/"+url.PathEscape(docID)+"/blocks", nil, &blocks)
+	return blocks, err
+}
+
 func (c *Client) DeleteAnnotation(ctx context.Context, docID, annID string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/documents/"+url.PathEscape(docID)+"/annotations/"+url.PathEscape(annID), nil, nil)
 }

@@ -19,6 +19,7 @@ func renderSettingsGeneral(app *AppStore) {
 	appearanceSig := ui.NewSignal(settingString(cfg, "appearance", app.Appearance.Peek()))
 	systemLightSig := ui.NewSignal(settingString(cfg, "systemLightMode", "light"))
 	darkContrastSig := ui.NewSignal(settingString(cfg, "pdfDarkContrast", "soft"))
+	darkImageModeSig := ui.NewSignal(settingString(cfg, "pdfDarkImageMode", "preserve"))
 	defaultLibrary := settingString(cfg, "libraryMode", "")
 	if defaultLibrary != ModePapers && defaultLibrary != ModeBooks {
 		defaultLibrary = ModePapers
@@ -62,13 +63,26 @@ func renderSettingsGeneral(app *AppStore) {
 			}).Label("系统浅色底色")
 		})
 
-		settingsRow("深色对比度", "深色模式下的文字与页面对比度", func() {
+		settingsRow("深色对比度", "深色模式下的文字与页面对比度（柔和石墨 / 纯黑高对比）", func() {
 			ui.SelectNamed(darkContrastSig, []string{"soft", "high"}, func(v string) string {
 				if v == "high" {
-					return "高对比"
+					return "高对比（纯黑）"
 				}
-				return "柔和"
+				return "柔和（石墨）"
 			}).Label("深色对比度")
+		})
+
+		settingsRow("深色图片策略", "深色阅读时对嵌入图表与位图的处理方式", func() {
+			ui.SelectNamed(darkImageModeSig, []string{"preserve", "adaptive", "invert"}, func(v string) string {
+				switch v {
+				case "adaptive":
+					return "自适应调光"
+				case "invert":
+					return "随页面反色"
+				default:
+					return "保留原图色彩"
+				}
+			}).Label("深色图片策略")
 		})
 
 		settingsRow("默认书库视图", "启动时优先显示的书库模式", func() {
@@ -99,6 +113,7 @@ func renderSettingsGeneral(app *AppStore) {
 					"systemLightMode":    systemLightSig.Peek(),
 					"pdfDarkContrast":    darkContrastSig.Peek(),
 					"systemDarkContrast": darkContrastSig.Peek(),
+					"pdfDarkImageMode":   darkImageModeSig.Peek(),
 					"libraryMode":        defaultModeSig.Peek(),
 					"displayScale":       fontScaleSig.Peek(),
 				}, "通用与外观设置已保存")
@@ -129,9 +144,10 @@ func renderSettingsReading(app *AppStore) {
 		settingsRow("划词自动复制", "选中文字后自动写入系统剪贴板", func() {
 			ui.Switch(autoCopy, "自动复制选区")
 		})
-		settingsRow("常显笔记卡片", "在阅读视图旁持续显示批注卡片", func() {
+		settingsRow("常显笔记卡片", "在阅读视图旁持续显示批注卡片（原生 PDFKit 支持拖拽与缩放定位）", func() {
 			ui.Switch(alwaysCards, "常显批注卡片")
 		})
+		ui.Text("当前 macOS 原生 PDFKit 引擎暂未对缺少 /ToUnicode 表的旧 TeX/Type1 数学字体做字形名重映射，遇此类公式划词异常可在其他平台或后续版本回退处理。").Style(styleSmall)
 		settingsRow("公式渲染与编号", "渲染 LaTeX 公式并保留公式编号标签", func() {
 			ui.Row().Style(s.Gap(12)).Children(func() {
 				ui.Checkbox(formulaLatex, "渲染公式")

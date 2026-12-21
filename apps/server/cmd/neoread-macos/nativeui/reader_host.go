@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -166,18 +167,33 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 
 	tocItems := ui.NewSignalFunc([]pdfslot.TOCItem{}, nil)
 	annotations := ui.NewSignalFunc([]neoread.Annotation{}, nil)
+	activeAnnID := ui.NewSignal("")
 	annKindFilter := ui.NewSignal("") // "" | highlight | note | question | bookmark
 	annSearch := ui.NewSignal("")
 	docSearchQuery := ui.NewSignal("")
 	docSearchHits := ui.NewSignalFunc([]pdfslot.SearchResult{}, nil)
 	selectionSig := ui.NewSignalFunc(pdfslot.Selection{}, nil)
 	assistance := ui.NewSignal(nativeclient.AssistanceState{})
+	backStack := ui.NewSignalFunc([]pdfslot.Location{}, nil)
 
 	noteBody := ui.NewSignal("")
 	noteDirty := ui.NewSignal(false)
 	noteSaving := ui.NewSignal(false)
 
-	var ctrl pdfslot.Controller
+	var (
+		ctrl       pdfslot.Controller
+		blocksMu   sync.RWMutex
+		blocksList []pdfslot.Block
+		blocksByID = map[string]pdfslot.Block{}
+	)
+
+	buildThemeConfig := func(mode string, cfg map[string]any) pdfslot.ThemeConfig {
+		return pdfslot.ThemeConfig{
+			Mode:          mode,
+			DarkContrast:  settingString(cfg, "pdfDarkContrast", "soft"),
+			DarkImageMode: settingString(cfg, "pdfDarkImageMode", "preserve"),
+		}
+	}
 
 	toSlotAnnotations := func(list []neoread.Annotation) []pdfslot.Annotation {
 		out := make([]pdfslot.Annotation, 0, len(list))
@@ -189,12 +205,45 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 				Quote:    a.Quote,
 				Note:     a.Note,
 				Color:    a.Color,
+				Card:     DecodeAnnotationCard(a.Card),
 			})
 		}
 		return out
 	}
 
-	// Hydrate real annotations, note, and translation/assistance state from backend.
+	toSlotBlocks := func(list []neoread.PDFBlock) []pdfslot.Block {
+		out := make([]pdfslot.Block, 0, len(list))
+		for _, b := range list {
+			var lines []pdfslot.OCRLine
+			if len(b.OCRLines) > 0 {
+				lines = make([]pdfslot.OCRLine, len(b.OCRLines))
+				for i, l := range b.OCRLines {
+					lines[i] = pdfslot.OCRLine{
+						Text: l.Text,
+						Bounds: pdfslot.Rect{
+							X: l.Bounds.X, Y: l.Bounds.Y, Width: l.Bounds.Width, Height: l.Bounds.Height,
+						},
+					}
+				}
+			}
+			labelLower := strings.ToLower(strings.TrimSpace(b.Label))
+			isImg := b.Image != "" || labelLower == "figure" || labelLower == "table" || labelLower == "image"
+			out = append(out, pdfslot.Block{
+				ID:       b.ID,
+				Page:     b.Page,
+				Label:    b.Label,
+				Bounds:   pdfslot.Rect{X: b.Bounds.X, Y: b.Bounds.Y, Width: b.Bounds.Width, Height: b.Bounds.Height},
+				Text:     b.Text,
+				OCR:      b.OCR,
+				OCRLines: lines,
+				IsImage:  isImg,
+				Caption:  b.Caption,
+			})
+		}
+		return out
+	}
+
+	// Hydrate real annotations, layout blocks (figure/OCR), note, and translation/assistance state from backend.
 	if app.Client != nil {
 		go func(id string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -213,6 +262,22 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 								}
 							}
 						}
+					}
+				})
+			}
+			if rawBlocks, err := app.Client.ListBlocks(ctx, id); err == nil && len(rawBlocks) > 0 {
+				slotBlocks := toSlotBlocks(rawBlocks)
+				m := make(map[string]pdfslot.Block, len(slotBlocks))
+				for _, b := range slotBlocks {
+					m[b.ID] = b
+				}
+				blocksMu.Lock()
+				blocksList = slotBlocks
+				blocksByID = m
+				blocksMu.Unlock()
+				app.PostUI(func() {
+					if rich, ok := ctrl.(pdfslot.RichController); ok {
+						rich.SetBlocks(slotBlocks)
 					}
 				})
 			}
@@ -384,6 +449,24 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 				}
 			})
 
+			ui.Show(func() bool { return len(backStack.Get()) > 0 }, func() {
+				ui.Button(func() string {
+					st := backStack.Get()
+					if len(st) == 0 {
+						return "返回"
+					}
+					return fmt.Sprintf("← 返回 p.%d", st[len(st)-1].Page)
+				}).Label("返回上一跳转位置").Style(s.Shrink(0)).OnClick(func() {
+					st := backStack.Peek()
+					if len(st) == 0 || ctrl == nil {
+						return
+					}
+					prev := st[len(st)-1]
+					backStack.Set(slices.Clone(st[:len(st)-1]))
+					_ = ctrl.GoTo(prev)
+				})
+			})
+
 			ui.Divider()
 
 			ui.Button("−").Label("缩小阅读视图").Style(s.Shrink(0)).OnClick(func() {
@@ -435,9 +518,28 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 					return "浅色"
 				}
 			}).Label("阅读器主题").Style(s.Width(76), s.Shrink(0))
-			ui.Watch(readerTheme.Get, func(mode, _ string) {
+			readerPrefsMemo := ui.NewMemoFunc(func() struct {
+				theme       pdfslot.ThemeConfig
+				alwaysCards bool
+			} {
+				cfg := app.Settings.Get()
+				return struct {
+					theme       pdfslot.ThemeConfig
+					alwaysCards bool
+				}{
+					theme:       buildThemeConfig(readerTheme.Get(), cfg),
+					alwaysCards: settingBool(cfg, "alwaysShowNoteCards", false),
+				}
+			}, nil)
+			ui.Watch(readerPrefsMemo.Get, func(next, _ struct {
+				theme       pdfslot.ThemeConfig
+				alwaysCards bool
+			}) {
 				if ctrl != nil {
-					ctrl.SetTheme(pdfslot.ThemeConfig{Mode: mode, DarkContrast: "soft", DarkImageMode: "preserve"})
+					ctrl.SetTheme(next.theme)
+					if rich, ok := ctrl.(pdfslot.RichController); ok {
+						rich.SetAlwaysShowCards(next.alwaysCards, 0.85)
+					}
 				}
 			})
 
@@ -496,8 +598,10 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 			}).Label("切换笔记面板").Style(s.Shrink(0)).OnClick(func() { rightOpen.Update(func(v bool) bool { return !v }) })
 		})
 
-		// Active PDF selection bar (appears when PDF reader reports a selection).
-		ui.Show(func() bool { return selectionSig.Get().Active }, func() {
+		// Active PDF selection bar (appears when PDF reader reports a selection and selectionToolsEnabled is on).
+		ui.Show(func() bool {
+			return selectionSig.Get().Active && settingBool(app.Settings.Get(), "selectionToolsEnabled", true)
+		}, func() {
 			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 12, 6, 12), s.Gap(8), s.Align(s.Center), s.Background(colorBrandSoft), s.BorderWidth(0, 0, 1, 0), s.BorderColor(colorBorder)).Children(func() {
 				ui.Text(func() string {
 					sel := selectionSig.Get()
@@ -505,19 +609,25 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 					if len([]rune(txt)) > 64 {
 						txt = string([]rune(txt)[:64]) + "…"
 					}
-					return fmt.Sprintf("选区 (p.%d): %s", sel.Location.Page, txt)
+					prefix := fmt.Sprintf("选区 (p.%d)", sel.Location.Page)
+					if sel.FromOCR {
+						prefix = fmt.Sprintf("OCR 选区 (p.%d)", sel.Location.Page)
+					}
+					return fmt.Sprintf("%s: %s", prefix, txt)
 				}).Style(s.FontSize(12), s.TextColor(colorInk), s.Grow(1))
 
 				ui.Button("高亮").OnClick(func() {
 					sel := selectionSig.Peek()
-					createAnnotation("highlight", sel.Text, "", "#f6d365", sel.Location)
+					color := settingString(app.Settings.Peek(), "highlightColorYellow", "#f6d365")
+					createAnnotation("highlight", sel.Text, "", color, sel.Location)
 					if ctrl != nil {
 						ctrl.ClearSelection()
 					}
 				})
 				ui.Button("记为批注").OnClick(func() {
 					sel := selectionSig.Peek()
-					createAnnotation("note", sel.Text, "", "#93c5fd", sel.Location)
+					color := settingString(app.Settings.Peek(), "highlightColorBlue", "#93c5fd")
+					createAnnotation("note", sel.Text, "", color, sel.Location)
 					leftOpen.Set(true)
 					leftTab.Set(1)
 					if ctrl != nil {
@@ -550,11 +660,17 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 
 		// Three-pane split: Left (TOC / Annotations / Search) | Center (PDF Slot) | Right (Note Editor).
 		ui.Split(leftWidth, func() {
-			renderReaderLeftPanel(leftTab, tocItems, annotations, annKindFilter, annSearch, docSearchHits, func(loc pdfslot.Location) {
+			renderReaderLeftPanel(leftTab, tocItems, annotations, activeAnnID, annKindFilter, annSearch, docSearchHits, func(loc pdfslot.Location) {
 				if ctrl != nil {
 					_ = ctrl.GoTo(loc)
 				}
+			}, func(hit pdfslot.SearchResult) {
+				if ctrl != nil {
+					_ = ctrl.GoTo(hit.Location)
+					ctrl.FlashLocation(hit.Location, hit.Excerpt)
+				}
 			}, func(a neoread.Annotation) {
+				activeAnnID.Set(a.ID)
 				if ctrl != nil {
 					_ = ctrl.JumpToAnnotation(DecodePDFLocation(a.Location))
 				}
@@ -570,20 +686,31 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 					if app.Host != nil {
 						filePath = app.Host.DocumentFilePath(doc)
 					}
-					mounted, err := app.PDFSlot.Mount(pdfslot.MountOptions{
-						DocumentID:  doc.ID,
-						Title:       docDisplayTitle(doc),
-						FilePath:    filePath,
-						InitialLoc:  initialLoc,
-						InitialZoom: 1.0,
-						FitWidth:    true,
-						Theme:       pdfslot.ThemeConfig{Mode: readerTheme.Peek(), DarkContrast: "soft", DarkImageMode: "preserve"},
-						Annotations: toSlotAnnotations(annotations.Peek()),
-						TOC: []pdfslot.TOCItem{
+					var fallbackTOC []pdfslot.TOCItem
+					if _, isPlaceholder := app.PDFSlot.(pdfslot.PlaceholderProvider); isPlaceholder {
+						fallbackTOC = []pdfslot.TOCItem{
 							{ID: "toc-1", Depth: 0, Label: "1. 摘要 / 引言", Location: pdfslot.Location{Page: 1}},
 							{ID: "toc-2", Depth: 0, Label: "2. 方法与架构", Location: pdfslot.Location{Page: 3}},
 							{ID: "toc-3", Depth: 0, Label: "3. 实验与结论", Location: pdfslot.Location{Page: 6}},
-						},
+						}
+					}
+					cfg := app.Settings.Peek()
+					blocksMu.RLock()
+					initialBlocks := append([]pdfslot.Block(nil), blocksList...)
+					blocksMu.RUnlock()
+					mounted, err := app.PDFSlot.Mount(pdfslot.MountOptions{
+						DocumentID:      doc.ID,
+						Title:           docDisplayTitle(doc),
+						FilePath:        filePath,
+						InitialLoc:      initialLoc,
+						InitialZoom:     1.0,
+						FitWidth:        true,
+						Theme:           buildThemeConfig(readerTheme.Peek(), cfg),
+						Annotations:     toSlotAnnotations(annotations.Peek()),
+						TOC:             fallbackTOC,
+						Blocks:          initialBlocks,
+						AlwaysShowCards: settingBool(cfg, "alwaysShowNoteCards", false),
+						CardOpacity:     0.85,
 					})
 					if err != nil {
 						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
@@ -614,7 +741,23 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 						})
 					})
 					selSub := ctrl.OnSelection(func(sel pdfslot.Selection) {
-						c.Post(func() { selectionSig.Set(sel) })
+						c.Post(func() {
+							selectionSig.Set(sel)
+							if sel.Active && settingBool(app.Settings.Peek(), "selectionAutoCopy", false) {
+								c.WriteClipboard(sel.Text)
+							}
+						})
+					})
+					annClickSub := ctrl.OnAnnotationClick(func(ids []string) {
+						if len(ids) == 0 {
+							return
+						}
+						targetID := ids[0]
+						c.Post(func() {
+							activeAnnID.Set(targetID)
+							leftOpen.Set(true)
+							leftTab.Set(1)
+						})
 					})
 					linkSub := ctrl.OnExternalLink(func(rawURL string) {
 						if app.Host != nil {
@@ -622,11 +765,141 @@ func renderDocumentWorkspace(app *AppStore, doc neoread.Document) {
 						}
 					})
 
+					var extraClosers []func()
+					if rich, ok := ctrl.(pdfslot.RichController); ok {
+						cardSub := rich.OnAnnotationCardChanged(func(annID string, card pdfslot.AnnotationCard) {
+							payload := EncodeAnnotationCard(card)
+							rawCard, _ := json.Marshal(payload)
+							c.Post(func() {
+								cur := slices.Clone(annotations.Peek())
+								for i := range cur {
+									if cur[i].ID == annID {
+										cur[i].Card = rawCard
+										break
+									}
+								}
+								annotations.Set(cur)
+							})
+							if app.Client != nil {
+								go func(id string, p map[string]any) {
+									ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+									defer cancel()
+									if _, err := app.Client.UpdateAnnotationCard(ctx, doc.ID, id, p); err != nil {
+										app.LogDiagnostic("warn", "native.annotation.card_save_failed", err.Error(), map[string]any{"docId": doc.ID, "annotationId": id})
+									}
+								}(annID, payload)
+							}
+						})
+						actionSub := rich.OnBlockAction(func(blockID, action string) {
+							blocksMu.RLock()
+							blk, hasBlk := blocksByID[blockID]
+							blocksMu.RUnlock()
+							switch action {
+							case "copy":
+								txt := strings.TrimSpace(blk.Text)
+								if txt == "" {
+									txt = strings.TrimSpace(blk.Caption)
+								}
+								if txt != "" {
+									c.Post(func() {
+										c.WriteClipboard(txt)
+										app.Notify("已复制块文本", false)
+									})
+								}
+							case "note":
+								txt := strings.TrimSpace(blk.Text)
+								if txt == "" {
+									txt = strings.TrimSpace(blk.Caption)
+								}
+								if txt != "" {
+									pg := blk.Page
+									if pg < 1 {
+										pg = currentPage.Peek()
+									}
+									c.Post(func() {
+										snippet := fmt.Sprintf("\n> %s (p. %d)\n\n", txt, pg)
+										next := noteBody.Peek() + snippet
+										noteBody.Set(next)
+										noteDirty.Set(true)
+										app.MarkNoteDirty(doc.ID, next)
+										rightOpen.Set(true)
+										app.Notify("已引用到笔记", false)
+									})
+								}
+							case "preview":
+								go func() {
+									pngBytes, err := rich.RenderBlockImage(blockID, 1400)
+									if err != nil || len(pngBytes) == 0 {
+										app.Notify("无法生成高清矢量预览", true)
+										return
+									}
+									title := "图表原图预览"
+									caption := ""
+									page := 0
+									if hasBlk {
+										caption = blk.Caption
+										page = blk.Page
+										if strings.EqualFold(blk.Label, "table") {
+											title = "表格原图预览"
+										}
+									}
+									app.PostUI(func() {
+										app.FigurePreview.Set(FigurePreviewState{
+											Title:      title,
+											Caption:    caption,
+											Page:       page,
+											ImageBytes: pngBytes,
+										})
+										app.ActiveDialog.Set("figure-preview")
+									})
+								}()
+							case "translate":
+								if app.Client != nil {
+									go func() {
+										ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+										defer cancel()
+										if st, err := app.Client.SetAssistance(ctx, doc.ID, "start"); err == nil {
+											app.PostUI(func() {
+												assistance.Set(st)
+												app.Notify("已启动文档翻译", false)
+											})
+										}
+									}()
+								}
+							}
+						})
+						focusSub := rich.OnBlockFocus(func(blockID string) {
+							if blockID == "" {
+								return
+							}
+							_ = rich.FocusBlock(blockID, "source")
+						})
+						internalSub := rich.OnInternalLink(func(origin pdfslot.Location) {
+							c.Post(func() {
+								next := append(slices.Clone(backStack.Peek()), origin)
+								if len(next) > 20 {
+									next = next[len(next)-20:]
+								}
+								backStack.Set(next)
+							})
+						})
+						extraClosers = append(extraClosers,
+							func() { _ = cardSub.Close() },
+							func() { _ = actionSub.Close() },
+							func() { _ = focusSub.Close() },
+							func() { _ = internalSub.Close() },
+						)
+					}
+
 					ui.OnCleanup(func() {
 						_ = locSub.Close()
 						_ = zoomSub.Close()
 						_ = selSub.Close()
+						_ = annClickSub.Close()
 						_ = linkSub.Close()
+						for _, fn := range extraClosers {
+							fn()
+						}
 						app.UnregisterController(doc.ID, ctrl)
 						_ = ctrl.Close()
 					})
@@ -651,10 +924,12 @@ func renderReaderLeftPanel(
 	tab *ui.Signal[int],
 	toc *ui.Signal[[]pdfslot.TOCItem],
 	annotations *ui.Signal[[]neoread.Annotation],
+	activeAnnID *ui.Signal[string],
 	kindFilter *ui.Signal[string],
 	annSearch *ui.Signal[string],
 	searchHits *ui.Signal[[]pdfslot.SearchResult],
 	onGoTo func(pdfslot.Location),
+	onGoToSearchHit func(pdfslot.SearchResult),
 	onJumpAnn func(neoread.Annotation),
 	onAddBookmark func(),
 	onDeleteAnn func(string),
@@ -747,7 +1022,12 @@ func renderReaderLeftPanel(
 						}, func() {
 							ui.For(filteredAnns, func(a neoread.Annotation) string { return a.ID }, func(a neoread.Annotation) {
 								loc := DecodePDFLocation(a.Location)
-								ui.Column().Style(s.Of(styleCard, s.Width(s.Fill), s.Gap(6))).OnClick(func() {
+								ui.Column().Style(s.Dynamic(func() s.Attr {
+									if activeAnnID.Get() == a.ID {
+										return s.Of(styleCard, s.Width(s.Fill), s.Gap(6), s.BorderColor(colorBrand), s.Background(colorBrandSoft))
+									}
+									return s.Of(styleCard, s.Width(s.Fill), s.Gap(6))
+								})).OnClick(func() {
 									onJumpAnn(a)
 								}).Children(func() {
 									ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
@@ -774,9 +1054,14 @@ func renderReaderLeftPanel(
 						}, func() {
 							ui.For(searchHits, func(h pdfslot.SearchResult) string { return h.ID }, func(hit pdfslot.SearchResult) {
 								ui.Column().Style(s.Of(styleCard, s.Width(s.Fill), s.Gap(4))).OnClick(func() {
-									onGoTo(hit.Location)
+									onGoToSearchHit(hit)
 								}).Children(func() {
-									ui.Text(fmt.Sprintf("第 %d 页", hit.Location.Page)).Style(styleSmall)
+									ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+										ui.Text(fmt.Sprintf("第 %d 页", hit.Location.Page)).Style(styleSmall)
+										if hit.FromOCR {
+											ui.Badge("OCR")
+										}
+									})
 									ui.Text(hit.Excerpt).Style(styleBody)
 								})
 							})

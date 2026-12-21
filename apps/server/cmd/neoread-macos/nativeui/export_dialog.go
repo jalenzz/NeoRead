@@ -91,6 +91,7 @@ func renderExportDocumentDialog(app *AppStore, panel ui.Element) {
 									slotAnns = append(slotAnns, pdfslot.Annotation{
 										ID: a.ID, Kind: a.Kind, Location: DecodePDFLocation(a.Location),
 										Quote: a.Quote, Note: a.Note, Color: a.Color,
+										Card: DecodeAnnotationCard(a.Card),
 									})
 								}
 							}
